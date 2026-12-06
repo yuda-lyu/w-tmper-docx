@@ -20,6 +20,8 @@
  *   - Removed the pptx path (slide parsing, pptx picture rendering and template, ppt prefix of imgManager) and with it
  *     the xmldom dependency, which was only used to parse pptx slides. Only docx is supported.
  *   - optionsTransformer throws when the template is not docx (instead of silently using the docx path).
+ *   - getNextImageName skips image_generated_N.png names that already exist in the template zip, so that the generated
+ *     file keeps the .png extension (upstream falls back to "<name>(1)" in ImgManager, giving the extension "png(1)").
  */
 /* eslint-disable */
 
@@ -186,6 +188,12 @@ var ImageModule = function () {
 		key: "getNextImageName",
 		value: function getNextImageName() {
 			var name = "image_generated_" + this.imageNumber + ".png";
+			// w-tmper-docx: skip numbers whose media file already exists in the template (e.g. re-templating an output of this tool),
+			// otherwise ImgManager.addImageRels appends "(1)" to the file name and registers the content type "image/png(1)"
+			while (this.zip.files["word/media/" + name] != null) {
+				this.imageNumber++;
+				name = "image_generated_" + this.imageNumber + ".png";
+			}
 			this.imageNumber++;
 			return name;
 		}

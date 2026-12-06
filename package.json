@@ -1,6 +1,6 @@
 {
   "name": "w-tmper-docx",
-  "version": "1.0.81",
+  "version": "1.0.82",
   "main": "dist/w-tmper-docx.umd.js",
   "dependencies": {
     "docxtemplater": "^3.71.1",

@@ -140,13 +140,17 @@
 <dl class="details">
     
     <dt class="tag-description">Description:</dt>
-    <dd class="tag-description"><ul class="dummy"><li><p>Docx模板取代器</p></li></ul></dd>
+    <dd class="tag-description"><ul class="dummy"><li><p>Docx模板取代器</p>
+<p>文字鍵：模板內每個[[keyText]]，kpData須給有值(含空字串''，空白請給'')；缺鍵、undefined或null會reject(錯誤訊息'invalid kpData.&lt;鍵&gt;: must be provided …')，不再於文件內輸出字面'undefined'。迴圈鍵[[#keyList]]缺鍵視為不迭代
+圖鍵：值須為圖檔路徑字串(非空、不含NUL字元)，空值('', null, undefined, 缺鍵)不產生圖；給物件、陣列、數字(含0、NaN)、布林(含false)等非字串會reject並指出鍵名
+輸入檢查：fpTmp與fpOut為必須參數，須為非空字串且不含NUL字元，否則於讀寫任何檔案前reject(訊息'invalid fpTmp: must be …'、'invalid fpOut: must be …')，數字不再被fs當成檔案描述符(fd)而讀寫stdin或stdout
+圖檔命名：套印後之圖檔存為word/media/image_generated_N.png，N自1起遞增，模板內已有同名檔(如以本函數輸出再套印)時跳過該號，不會出現副檔名為.png(1)之圖檔</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WTmperDocx.mjs.html">WTmperDocx.mjs</a>, <a href="WTmperDocx.mjs.html#line49">line 49</a>
+        <a href="WTmperDocx.mjs.html">WTmperDocx.mjs</a>, <a href="WTmperDocx.mjs.html#line56">line 56</a>
     </li></ul></dd>
     
 
@@ -269,7 +273,7 @@
             <td class="type">
             
                 
-<span class="param-type">Object</span>
+<span class="param-type">String</span>
 
 
 
@@ -292,7 +296,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入docx模板檔案路徑字串，僅支援docx，非docx(如pptx)模板會reject</p></td>
+            <td class="description last"><p>輸入docx模板檔案路徑字串，須為非空字串且不含NUL字元，僅支援docx，非docx(如pptx)模板會reject</p></td>
         </tr>
 
     
@@ -305,7 +309,7 @@
             <td class="type">
             
                 
-<span class="param-type">Object</span>
+<span class="param-type">String</span>
 
 
 
@@ -328,7 +332,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入取代後輸出檔案路徑字串</p></td>
+            <td class="description last"><p>輸入取代後輸出檔案路徑字串，須為非空字串且不含NUL字元</p></td>
         </tr>
 
     
@@ -368,7 +372,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入設定物件，預設{}</p>
+            <td class="description last"><p>輸入設定物件，須為一般物件(原型為Object.prototype或null)，只讀其自有屬性，預設{}</p>
                 <h6>Properties</h6>
                 
 
@@ -404,7 +408,7 @@
             <td class="type">
             
                 
-<span class="param-type">Integer</span>
+<span class="param-type">Number</span>
 
 
 
@@ -431,7 +435,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入預設圖最大寬度整數，單位px，預設1000</p></td>
+            <td class="description last"><p>輸入預設圖最大寬度數字，須大於0(數字字串亦可)，單位px，無效(0、負數、非數字、Infinity等)取預設，預設1000</p></td>
         </tr>
 
     
@@ -444,7 +448,7 @@
             <td class="type">
             
                 
-<span class="param-type">Integer</span>
+<span class="param-type">Number</span>
 
 
 
@@ -471,7 +475,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入預設圖最大高度整數，單位px，預設1000</p></td>
+            <td class="description last"><p>輸入預設圖最大高度數字，須大於0(數字字串亦可)，單位px，無效取預設，預設1000</p></td>
         </tr>
 
     
@@ -511,7 +515,7 @@
                 </td>
             
 
-            <td class="description last"><p>輸入指定圖鍵之最大圖寬物件，各值單位px，預設{}</p></td>
+            <td class="description last"><p>輸入指定圖鍵之最大圖寬物件，須為一般物件，鍵為模板圖鍵之完整字串(如[[%a.b]]之鍵為'a.b'，不當成路徑)，各值須大於0，單位px，無效之值取opt.widthMaxDef，預設{}</p></td>
         </tr>
 
     
@@ -551,7 +555,87 @@
                 </td>
             
 
-            <td class="description last"><p>輸入指定圖鍵之最大圖高物件，各值單位px，預設{}</p></td>
+            <td class="description last"><p>輸入指定圖鍵之最大圖高物件，須為一般物件，鍵為模板圖鍵之完整字串，各值須大於0，單位px，無效之值取opt.heightMaxDef，預設{}</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>debug</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Boolean</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>false</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入是否於opt之值無效時輸出警告，須恰為true才生效；kpWidthMax與kpHeightMax內之無效值亦提示，但訊息只指出kpWidthMax或kpHeightMax(同一訊息每個行程一次，不含圖鍵與輸入值)，預設false</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>funLog</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">function</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>輸入警告輸出函數，僅opt.debug為true時才讀，未給或非函數則用console.warn，預設null</p></td>
         </tr>
 
     
@@ -626,7 +710,7 @@
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 16:30:20 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 07 2026 01:58:39 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

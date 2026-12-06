@@ -1,0 +1,9 @@
+# 回饋
+
+本檔記錄任務中發現之自有套件、全域技能、全域設定之調整與抽提提案,只增不改;處置結果(已通報、已修、不採納)另記一列並寫明承接哪一列.回饋只是紀錄與提案,實際修改依通報管道處理.
+
+| 日期 | 類別 | 對象 | 內容 | 依據 |
+|---|---|---|---|---|
+| 2026-12-07 | 自有套件 | wsemi `getOptReader` | 以「標籤名/任意名稱為鍵之數值表」(本套件之 `kpWidthMax`、`kpHeightMax`:`{ 圖鍵: 上限 }`)讀值時,只能以表本身當 opt 另建一個讀取器;表內名為 `debug`、`funLog` 之鍵會與該讀取器之除錯設定相撞,且內層無法沿用外層之 `rd.debug`、`rd.funLog`(無傳入除錯設定之參數).建議評估是否提供「讀鍵表」之專用入口(傳入外層除錯設定、表鍵不與 `debug` 相撞),或於文件寫明此限制;本套件現以內層讀取器、不沿用外層除錯,未發 issue(尚有其他套件有此需求才收,依 wsemi 收錄原則) | `src/WTmperDocx.mjs` 之 `rdWidthMax`、`rdHeightMax`;`sgud/exp/experience.md` 末條前之 `getOptReader` 一條 |
+| 2026-12-07 | 自有套件 | wsemi `getOptReader` | 承接上一列:外審指出「內層讀取器不沿用外層除錯」之實際後果——`opt.debug: true` 時 `kpWidthMax[鍵]` 之無效值完全不提示(內層讀取器之 `debug` 取自表自身),已於本套件以外層 `rd.warn(表名, 說明, 預設說明)` 補上(訊息只含程式常數,不含圖鍵;代價:同一訊息每行程一次,無法逐鍵區分).仍建議評估「讀鍵表」入口(沿用外層 `debug`/`funLog`、鍵不與 `debug` 相撞、可逐鍵提示)以免各套件各自補丁 | `src/WTmperDocx.mjs` 之 `readMax`;`test/unit-input.test.mjs`〈opt.debug為true時, kpWidthMax[圖鍵]…〉 |
+| 2026-12-07 | 全域技能 | role-coder-for-validate(Step 1 輸入空間表之軸) | 建議於「輸入檢查類」改動之值軸加「假值之非預期型別」(`0`、`-0`、`NaN`、`false`、`0n`):上游以 `if (!value)` 先判者,這些值於抵達本層之檢查前即被當成空值靜默略過,「數字拒收」只對真值數字成立;本輪自述「數字會 reject」時未涵蓋此軸,至外審才發現(`test/unit-input.test.mjs`〈值為假值之非字串〉)。亦建議於 README/JSDoc 寫「X 會 reject」時,逐個列舉之值各配一案,不以代表值概括 | `src/imageModule/index.mjs:128`(`!tagValue` 先判);外審 go-deepseek 第 2 條 |
