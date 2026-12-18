@@ -1,6 +1,6 @@
 {
   "name": "w-tmper-docx",
-  "version": "1.0.93",
+  "version": "1.0.94",
   "description": "以docx模板套印文字、清單與圖片產生文件之工具",
   "main": "dist/w-tmper-docx.umd.js",
   "dependencies": {
