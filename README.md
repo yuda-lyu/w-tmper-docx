@@ -50,7 +50,7 @@ await wtd(kpData, fpTmp, fpOut)
 ```
 
 ## 用法
-模板 `./template.docx` 內以 `[[text]]` 標文字、`[[%image]]` 標圖片(模板之圖片標籤須加 `%`,`kpData` 之鍵不加).圖片標籤請單獨成一段,與它相連之同段文字可能被圖片取代而消失.`kpData` 之每個文字鍵都要給值(空白請給 `''`).
+模板 `./template.docx` 內以 `[[text]]` 標文字、`[[%image]]` 標圖片(模板之圖片標籤須加 `%`,`kpData` 之鍵不加).圖片標籤請單獨成一段,與它相連之同段文字可能被圖片取代而消失.圖片要置中時改用 `[[%%image]]`,標籤所在之整個段落會換成置中之圖片段落,故必須單獨成段,同段另有內容會 reject.`kpData` 須為一般物件,每個文字鍵都要給值(空白請給 `''`).
 
 ```js
 import wtd from 'w-tmper-docx'
@@ -71,12 +71,31 @@ test()
     })
 ```
 
+- **同步執行**:讀取模板、套印與寫檔都在呼叫當下完成,回傳之 Promise 只告知成敗,大量文件請自行分批.`opt` 於入口讀取一次;`kpData` 不複製,各值於套印到該標籤時才讀取,故 `kpData` 內之函數不要改動 `kpData`.
+- **函數值**:圖鍵之值可為函數,模板內每個標籤出現處(含迴圈之每一列)各呼叫一次.
+- **寫檔**:先完整寫入同資料夾之暫存檔再取代 `fpOut`,失敗時 reject 且既有之 `fpOut` 不變.上層資料夾須先存在,不會自動建立.
+- **`fpOut` 與 `fpTmp` 為同一檔**(同路徑,或在不分大小寫之檔案系統只差大小寫):以套印結果取代模板,檔名大小寫依 `fpOut` 之寫法.`fpOut` 為檔案之符號連結時,寫入其所指之檔而保留連結;為模板之硬連結時,只取代 `fpOut` 這個名稱,模板內容不變.
+
 ## Breaking changes
+
+### After 1.0.101
+| 改前 | 改後 | 使用端怎麼改 |
+| --- | --- | --- |
+| `kpData` 給 `null`、陣列、`Map`、類別實例等,模板無文字標籤時照樣輸出,有標籤時得到指向某個鍵之錯誤 | 一律先於讀取模板 reject `invalid kpData: must be an object` | 給一般物件;類別實例以 `{ ...obj }` 取出自有屬性後傳入 |
+| 置中圖 `[[%%key]]` 與文字、其他標籤、圖片、分頁符號等同段時,產出結構不合規之 docx | reject `invalid fpTmp: must have the centered image tag [[%%key]] alone in its paragraph`,不論該鍵有無值;單獨成段者整段換成置中之圖片段落 | 模板內把 `[[%%key]]` 移到自己的段落 |
+| 置中圖 `[[%%key]]` 之下方會多出一個空白段落(Word 開啟結構不合規之內容時所補) | 只有圖片段落,每張置中圖少一行空白,其後之內容隨之上移 | 需要空行者,於模板內自行加一個空段落 |
+| 圖片之寬高為 0 或讀不出數字(如 svg 之 `viewBox` 不合法)時,輸出尺寸為 0 或 `NaN` 之圖 | reject `invalid kpData.<鍵>: must be an image with valid dimensions` | 更換圖檔,不要圖時給 `''` |
+| `fpOut` 直接覆寫,寫到一半失敗會留下毀損之檔 | 寫完暫存檔才取代 `fpOut`;失敗訊息改為 `invalid fpOut: …` 或 `failed to write fpOut: …`,不含路徑,`code` 仍為系統錯誤碼 | 以訊息文字判斷者改用 `err.code`;原本靠硬連結同時更新兩個檔名者,改為自行複製 |
+| Windows 上 `fpOut` 之路徑含 `NUL`、`AUX` 等保留名稱(不帶副檔名),或以點、空白結尾之名稱時,寫出其他程式無法開啟或刪除之檔 | 先於讀取模板 reject `invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space` | 改用一般檔名 |
+| `kpWidthMax`、`kpHeightMax` 內之 `debug`、`funLog` 會開啟該表自己之警告 | 兩者只當成圖鍵;警告只由 `opt.debug`、`opt.funLog` 決定 | 改寫在 `opt` 最外層 |
+| 套印期間改寫 `kpWidthMax`、`kpHeightMax` 會影響其後之圖 | 於入口讀取一次,其後改寫不影響本次 | 呼叫前就把上限定好 |
+
+另修正:頁首、頁尾等檔名含 `_`、`-`、`.`、非英數字,或位於子資料夾時,圖片關聯會寫到錯誤之檔案而不顯示,現依檔案各自之位置寫入.`opt.debug: true` 時,`kpWidthMax`、`kpHeightMax` 之無效值不論該圖是否輸出皆提示,`opt` 含未宣告之鍵(如拼錯)者提示該鍵名,各一次.圖片多時套印較快,輸出不變.
 
 ### After 1.0.81
 - **Missing text keys reject**: every text tag `[[key]]` of the template needs a value in `kpData`. A missing key, `undefined` or `null` now rejects with `invalid kpData.<key>: must be provided (not undefined or null, use an empty string for blank)` and writes no file; previously the document got the literal text `undefined`. Give `''` for a blank. Unchanged: a missing or empty image key `[[%key]]` produces no image, and a missing list key `[[#list]]` renders nothing.
 - **`fpTmp` and `fpOut` are checked**: both must be non-empty strings without NUL characters, otherwise it rejects with `invalid fpTmp: must be a non-empty string` (or `invalid fpOut: ...`) before any file is read or written. Numbers are no longer taken as file descriptors (`fpOut = 1` used to write the docx to stdout and succeed), and `Buffer` or `URL` paths are no longer accepted.
-- **Image values are checked**: the value of an image key must be a path string (non-empty, no NUL character); `''`, `null`, `undefined` or a missing key still produce no image. Any other value rejects with `invalid kpData.<key>: must be a non-empty string` and writes no file: a number (including `0` and `NaN`), a boolean (including `false`), an object or an array. Previously an object failed with a hard to read `TypeError` (an object shaped `{ rId, sizePixel }` was taken as a pre-resolved image and produced a document pointing at an existing relationship), a number was read as a file descriptor, and `0`, `NaN` or `false` silently produced no image. A function value is called once and its result is checked.
+- **Image values are checked**: the value of an image key must be a path string (non-empty, no NUL character); `''`, `null`, `undefined` or a missing key still produce no image. Any other value rejects with `invalid kpData.<key>: must be a non-empty string` and writes no file: a number (including `0` and `NaN`), a boolean (including `false`), an object or an array. Previously an object failed with a hard to read `TypeError` (an object shaped `{ rId, sizePixel }` was taken as a pre-resolved image and produced a document pointing at an existing relationship), a number was read as a file descriptor, and `0`, `NaN` or `false` silently produced no image. A function value is called once for every place its tag appears (including each row of a loop) and each result is checked.
 - **Size limits must be greater than 0**: `widthMaxDef`, `heightMaxDef`, `kpWidthMax[key]` and `kpHeightMax[key]` accept only a number or numeric string greater than 0. `0`, negative numbers, `'0x10'`, `Infinity`, `NaN` and other values are ignored and the default is used (`kpWidthMax[key]` falls back to `widthMaxDef`, `kpHeightMax[key]` to `heightMaxDef`, and those to 1000); previously `0` and negative values produced zero or negative image sizes, `'0x10'` was read as 16, and `Infinity` meant no limit. To allow larger images, give a larger finite number.
 - **`kpWidthMax` and `kpHeightMax` keys are the tag text**: the key is looked up as a whole, so for the tag `[[%a.b]]` use `kpWidthMax['a.b']`. The nested form `{ a: { b: 300 } }` is no longer read as a path. `opt`, `kpWidthMax` and `kpHeightMax` must be plain objects and only own properties are read; anything else is treated as not given. With `opt.debug: true` an ignored value prints a warning (each message once per process, through `opt.funLog` when given); for an invalid value inside `kpWidthMax` or `kpHeightMax` the warning names the object (`invalid opt.kpWidthMax: must be an object whose values are numbers greater than 0, using default opt.widthMaxDef`), not the image key or the value.
 - **Image file names**: when the template already holds `word/media/image_generated_N.png` (for example a docx produced by this tool and edited again), new images skip the used numbers (`image_generated_8.png`, ...). Previously they were stored as `image_generated_1.png(1)` and the content type `image/png(1)` was registered.

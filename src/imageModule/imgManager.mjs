@@ -2,9 +2,13 @@
  * Third-party code (docx image module for docxtemplater), see ./index.mjs for provenance and license.
  * Derived from docxtemplater-image-module-free 1.1.1 js/imgManager.js
  * Modified: ES module, removed pptx paths (fileType argument, ppt prefix, ../media prefix).
+ *   Relationship part of "<folder>/<name>.xml" is "<folder>/_rels/<name>.xml.rels" for any name and folder (upstream kept only
+ *   the trailing [a-zA-Z0-9]+ of the name and always used "word/_rels"), and media targets are relative to that folder.
+ *   The "Relationships" element and the largest relationship id are looked up once per instance, then the id is incremented.
  */
 /* eslint-disable */
 
+import path from 'path'
 import DocUtils from './docUtils.mjs'
 
 var _createClass = function () { function defineProperties(target, props) { for (var i = 0; i < props.length; i++) { var descriptor = props[i]; descriptor.enumerable = descriptor.enumerable || false; descriptor.configurable = true; if ("value" in descriptor) descriptor.writable = true; Object.defineProperty(target, descriptor.key, descriptor); } } return function (Constructor, protoProps, staticProps) { if (protoProps) defineProperties(Constructor.prototype, protoProps); if (staticProps) defineProperties(Constructor, staticProps); return Constructor; }; }();
@@ -21,12 +25,13 @@ var rels = {
 		return "document";
 	},
 	getRelsFileName: function getRelsFileName(fileName) {
-		return fileName.replace(/^.*?([a-zA-Z0-9]+)\.xml$/, "$1") + ".xml.rels";
+		return path.posix.basename(fileName) + ".rels";
 	},
 	getRelsFilePath: function getRelsFilePath(fileName) {
-		var relsFileName = rels.getRelsFileName(fileName);
-		var prefix = "word";
-		return prefix + "/_rels/" + relsFileName;
+		return path.posix.join(path.posix.dirname(fileName), "_rels", rels.getRelsFileName(fileName));
+	},
+	getMediaPrefix: function getMediaPrefix(fileName) {
+		return path.posix.relative("/" + path.posix.dirname(fileName), "/" + rels.getPrefix() + "/media");
 	}
 };
 
@@ -39,9 +44,11 @@ export default (function () {
 		this.zip = zip;
 		this.xmlDocuments = xmlDocuments;
 		this.fileTypeName = rels.getFileTypeName();
-		this.mediaPrefix = "media";
+		this.mediaPrefix = rels.getMediaPrefix(fileName);
 		var relsFilePath = rels.getRelsFilePath(fileName);
 		this.relsDoc = xmlDocuments[relsFilePath] || this.createEmptyRelsDoc(xmlDocuments, relsFilePath);
+		this.relationships = this.relsDoc.getElementsByTagName("Relationships")[0];
+		this.maxRid = this.loadImageRels();
 	}
 
 	_createClass(ImgManager, [{
@@ -122,14 +129,14 @@ export default (function () {
 			this.zip.file(image.name, image.data, image.options);
 			var extension = realImageName.replace(extensionRegex, "$1");
 			this.addExtensionRels("image/" + extension, extension);
-			var relationships = this.relsDoc.getElementsByTagName("Relationships")[0];
 			var newTag = this.relsDoc.createElement("Relationship");
 			newTag.namespaceURI = null;
-			var maxRid = this.loadImageRels() + 1;
+			this.maxRid++;
+			var maxRid = this.maxRid;
 			newTag.setAttribute("Id", "rId" + maxRid);
 			newTag.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
 			newTag.setAttribute("Target", this.mediaPrefix + "/" + realImageName);
-			relationships.appendChild(newTag);
+			this.relationships.appendChild(newTag);
 			return maxRid;
 		}
 	}]);

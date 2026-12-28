@@ -22,6 +22,10 @@
  *   - optionsTransformer throws when the template is not docx (instead of silently using the docx path).
  *   - getNextImageName skips image_generated_N.png names that already exist in the template zip, so that the generated
  *     file keeps the .png extension (upstream falls back to "<name>(1)" in ImgManager, giving the extension "png(1)").
+ *   - "%%" tags replace the whole paragraph (expandTo "w:p"); upstream replaced only the w:t, leaving a w:p inside a w:r.
+ *     options.notAlone(tagName) is called (and must throw) when the paragraph holds anything else that would be lost;
+ *     an empty value removes only the w:t, as for "%" tags, so the paragraph is kept.
+ *   - render keeps one ImgManager per xml file, so that the relationship ids of the file are scanned only once.
  */
 /* eslint-disable */
 
@@ -43,10 +47,33 @@ function isNaN(number) {
 
 var moduleName = "open-xml-templating/docxtemplater-image-module";
 
-function getInnerDocx(_ref) {
-	var part = _ref.part;
+// w-tmper-docx: elements of a paragraph that a centered image would silently drop (besides text and other tags)
+var lostElementRegex = /<(?:m:oMath|w:(?:br|cr|sym|drawing|pict|object|fldSimple|instrText|footnoteReference|endnoteReference|sectPr))[\s\/>]/;
 
-	return part;
+function isLost(part) {
+	if (part.type === "placeholder") {
+		return true;
+	}
+	if (part.type === "content" && part.position === "insidetag") {
+		return /\S/.test(part.value);
+	}
+	return lostElementRegex.test(part.value);
+}
+
+function isTag(part) {
+	return part.type === "tag";
+}
+
+// w-tmper-docx: xml of the paragraph around a centered tag without the w:t that holds the tag
+function getEmptyParagraph(part) {
+	var leftParts = part.expanded[0];
+	var rightParts = part.expanded[1];
+	// a w:t holds only text, so the nearest xml tag on each side is its start and its end
+	var start = leftParts.map(isTag).lastIndexOf(true);
+	var end = rightParts.findIndex(isTag);
+	return leftParts.slice(0, start).concat(rightParts.slice(end + 1)).map(function (p) {
+		return p.value;
+	});
 }
 
 var ImageModule = function () {
@@ -55,7 +82,7 @@ var ImageModule = function () {
 
 		this.name = "ImageModule";
 		this.options = options || {};
-		this.imgManagers = {};
+		this.imgManagers = Object.create(null);
 		if (this.options.centered == null) {
 			this.options.centered = false;
 		}
@@ -102,7 +129,7 @@ var ImageModule = function () {
 				return this.options.setParser(placeHolderContent);
 			}
 			if (placeHolderContent.substring(0, 2) === "%%") {
-				return { type: type, value: placeHolderContent.substr(2), module: module, centered: true };
+				return { type: type, value: placeHolderContent.substr(2), module: module, centered: true, expandTo: "w:p" };
 			}
 			if (placeHolderContent.substring(0, 1) === "%") {
 				return { type: type, value: placeHolderContent.substr(1), module: module, centered: false };
@@ -113,8 +140,29 @@ var ImageModule = function () {
 		key: "postparse",
 		value: function postparse(parsed) {
 			var expandTo = this.options.centered ? "w:p" : "w:t";
-			var getInner = getInnerDocx;
-			return DocUtils.traits.expandToOne(parsed, { moduleName: moduleName, getInner: getInner, expandTo: expandTo });
+			var notAlone = this.options.notAlone;
+			var outside = null;
+			var expanded = DocUtils.traits.expandToOne(parsed, {
+				moduleName: moduleName,
+				expandTo: expandTo,
+				getInner: function getInner(_ref) {
+					var part = _ref.part;
+					if (part.centered && (_ref.leftParts.some(isLost) || _ref.rightParts.some(isLost))) {
+						notAlone(part.value);
+					}
+					return part;
+				},
+				onError: function onError(_ref2) {
+					// no paragraph around the tag, e.g. the loop tags are in the same paragraph; errors thrown here would be collected by expandToOne
+					if (_ref2.part.centered && outside === null) {
+						outside = _ref2.part;
+					}
+				}
+			});
+			if (outside !== null) {
+				notAlone(outside.value);
+			}
+			return expanded;
 		}
 	}, {
 		key: "render",
@@ -126,12 +174,16 @@ var ImageModule = function () {
 				part: part
 			});
 			if (!tagValue) {
-				return { value: this.fileTypeConfig.tagTextXml };
+				return { value: part.centered ? getEmptyParagraph(part) : this.fileTypeConfig.tagTextXml };
 			} else if ((typeof tagValue === "undefined" ? "undefined" : _typeof(tagValue)) === "object") {
 				return this.getRenderedPart(part, tagValue.rId, tagValue.sizePixel);
 			}
 
-			var imgManager = new ImgManager(this.zip, options.filePath, this.xmlDocuments);
+			var imgManager = this.imgManagers[options.filePath];
+			if (!imgManager) {
+				imgManager = new ImgManager(this.zip, options.filePath, this.xmlDocuments);
+				this.imgManagers[options.filePath] = imgManager;
+			}
 			var imgBuffer = this.options.getImage(tagValue, part.value);
 			var rId = imgManager.addImageRels(this.getNextImageName(), imgBuffer);
 			var sizePixel = this.options.getSize(imgBuffer, tagValue, part.value);
