@@ -57,6 +57,11 @@ let toTarget = (fpOut) => {
 }
 
 
+//isFdPath, 路徑是否指資料夾: 以分隔字元結尾, 或末段為'.'、'..'; path.resolve會去掉這些而成為資料夾名稱, 故須以原值判定
+let regSep = path.sep === '\\' ? /[\\/]/ : /\//
+let isFdPath = (fp) => ['', '.', '..'].includes(fp.split(regSep).pop())
+
+
 //writeOut, 先完整寫入同資料夾之暫存檔再取代fpOut, 失敗時既有之fpOut不變; 上層資料夾不自動建立; 訊息以fpOut稱之且不含路徑, 有系統錯誤碼者附於code
 let writeOut = (fpOut, buff) => {
     let { error } = fsWriteBufferAtomic(toTarget(fpOut), buff, { createParent: false })
@@ -76,8 +81,8 @@ let writeOut = (fpOut, buff) => {
  *
  * 文字鍵：模板內每個[[keyText]]，kpData須給有值(含空字串''，空白請給'')；缺鍵、undefined或null會reject(錯誤訊息'invalid kpData.<鍵>: must be provided …')，不再於文件內輸出字面'undefined'。迴圈鍵[[#keyList]]缺鍵視為不迭代
  * 圖鍵：值須為圖檔路徑字串(非空、不含NUL字元)，空值('', null, undefined, 缺鍵)不產生圖；給物件、陣列、數字(含0、NaN)、布林(含false)等非字串會reject並指出鍵名；圖片之寬高須為大於0之有限數，否則reject(訊息'invalid kpData.<鍵>: must be an image with valid dimensions')。值為函數時，於模板內每個標籤出現處(含迴圈之每一列)各呼叫一次
- * 置中圖：[[%%keyImage]]以一個置中之圖片段落取代標籤所在之整個段落，標籤須獨立成段；同段另有文字、標籤、圖片、分頁符號、註腳等內容時，不論該鍵有無值皆reject(訊息'invalid fpTmp: must have the centered image tag [[%%<鍵>]] alone in its paragraph')；空值不產生圖而保留原段落
- * 輸入檢查：kpData、fpTmp與fpOut為必須參數，於讀寫任何檔案前檢查；kpData須為一般物件，否則reject(訊息'invalid kpData: must be an object')；fpTmp與fpOut須為非空字串且不含NUL字元，否則reject(訊息'invalid fpTmp: must be …'、'invalid fpOut: must be …')，數字不再被fs當成檔案描述符(fd)而讀寫stdin或stdout；於Windows，fpOut之路徑不得含NUL、AUX等保留名稱(不帶副檔名者)或以點、空白結尾之名稱
+ * 置中圖：[[%%keyImage]]以一個置中之圖片段落取代標籤所在之整個段落，標籤須獨立成段；同段只可另有空白、定位字元、書籤、可編輯範圍、校對標記與段落及文字之格式(含格式之修訂)，標籤本身可為插入之修訂，有其他內容(文字、標籤、圖片、分頁符號、註腳、欄位、超連結、註解、刪除之修訂、內容控制項等)時，不論該鍵有無值皆reject(訊息'invalid fpTmp: must have the centered image tag [[%%<鍵>]] alone in its paragraph')；空值不產生圖而保留原段落
+ * 輸入檢查：kpData、fpTmp與fpOut為必須參數，於讀寫任何檔案前檢查；kpData須為一般物件，否則reject(訊息'invalid kpData: must be an object')；fpTmp與fpOut須為非空字串且不含NUL字元，否則reject(訊息'invalid fpTmp: must be …'、'invalid fpOut: must be …')，數字不再被fs當成檔案描述符(fd)而讀寫stdin或stdout；fpOut以路徑分隔字元結尾，或末段為'.'、'..'者指資料夾，reject 'invalid fpOut: must be a file path'；於Windows，fpOut之路徑不得含NUL、AUX等保留名稱(不帶副檔名者)或以點、空白結尾之名稱
  * 執行時點：讀取模板、套印與寫檔皆於呼叫當下同步完成，回傳之Promise只用於告知成敗；opt於入口讀取一次；kpData不複製，各值於套印至該標籤時才讀取，故kpData內之函數與存取器不可於執行期間改動kpData
  * 寫檔：先完整寫入同資料夾之暫存檔再取代fpOut，失敗時reject(有系統錯誤碼者附於code)且既有之fpOut不變；上層資料夾須已存在；fpOut可與fpTmp為同一檔(以結果取代模板)，為檔案之符號連結時寫入其所指之檔，為硬連結時只取代fpOut這個名稱
  * 圖檔命名：套印後之圖檔存為word/media/image_generated_N.png，N自1起遞增，模板內已有同名檔(如以本函數輸出再套印)時跳過該號，不會出現副檔名為.png(1)之圖檔
@@ -90,7 +95,7 @@ let writeOut = (fpOut, buff) => {
  * @param {Number} [opt.heightMaxDef=1000] 輸入預設圖最大高度數字，須大於0(數字字串亦可)，單位px，無效取預設，預設1000
  * @param {Object} [opt.kpWidthMax={}] 輸入指定圖鍵之最大圖寬物件，須為一般物件，鍵為模板圖鍵之完整字串(如[[%a.b]]之鍵為'a.b'，不當成路徑)，各值須大於0，單位px，無效之值取opt.widthMaxDef，預設{}
  * @param {Object} [opt.kpHeightMax={}] 輸入指定圖鍵之最大圖高物件，須為一般物件，鍵為模板圖鍵之完整字串，各值須大於0，單位px，無效之值取opt.heightMaxDef，預設{}
- * @param {Boolean} [opt.debug=false] 輸入是否於opt之值無效時輸出警告，須恰為true才生效(寫在kpWidthMax或kpHeightMax內者為圖鍵，不是本開關)；kpWidthMax與kpHeightMax內之無效值亦提示(不論該圖是否輸出)，但訊息只指出kpWidthMax或kpHeightMax；opt含未宣告之鍵時亦提示該鍵名(同一訊息每個行程一次，不含圖鍵與輸入值)，預設false
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt之值無效時輸出警告，須恰為true才生效(寫在kpWidthMax或kpHeightMax內者為圖鍵，不是本開關)；kpWidthMax與kpHeightMax內之無效值亦提示(不論該圖是否輸出)，但訊息只指出kpWidthMax或kpHeightMax；opt含未宣告之鍵時亦提示，鍵名為英數字與底線組成之短名(不以數字起首，至多32字元)者列出鍵名，其餘(如含'-'、'.'、中文者)只提示有未宣告之鍵(同一訊息每個行程一次，不含圖鍵與輸入值)，預設false
  * @param {Function} [opt.funLog=null] 輸入警告輸出函數，僅opt.debug為true時才讀，未給或非函數則用console.warn，預設null
  * @returns {Promise} 回傳Promise，resolve代表成功，reject代表執行失敗
  * @example
@@ -123,6 +128,10 @@ let WTmpertmerx = async(kpData, fpTmp, fpOut, opt = {}) => {
     let msgOut = chkPath(fpOut, 'fpOut')
     if (msgOut !== '') {
         rejectValue(fpOut, msgOut)
+    }
+
+    if (isFdPath(fpOut)) {
+        throw new Error('invalid fpOut: must be a file path')
     }
 
     //fpOutAbs, 於入口轉為絕對路徑(kpData內之函數值於套印時執行, 其改變工作目錄不影響寫出位置); Windows上其他程式無法開啟或刪除之名稱先於讀取模板即拒

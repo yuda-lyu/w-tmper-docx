@@ -24,6 +24,17 @@
 - **上游圖模組 `render` 對假值先判 `!tagValue`**(`index.mjs:128`):`0`、`-0`、`NaN`、`false`、`0n` 於抵達 `getImage` 之前即被當成空值,靜默不產生圖,故「數字會 reject」只對真值成立;須於 `WTmperDocx` 之 `render` 包裝以「非字串且非 undefined/null 即拒」處理(外審發現,初版只擋 `typeof === 'object'`).同一包裝亦須**只取一次值**:函數與存取器之值於 `scopeManager.getValue` 時執行,包裝先取一次再交給上游 `render` 會取兩次;作法是包裝取值後以 `{ getValue: () => v }` 取代 `options.scopeManager` 再轉呼叫(上游 `render` 只用 `options.scopeManager.getValue` 與 `options.filePath`,升版 vendored 碼後須重核).
 - **外審(2026-12-07,Console 免費額度已用盡,改走 Go `opencode-go/deepseek-v4.1-flash`、variant high,約 13 分)提 7 條,屬實 6、部分屬實 1(對舊錯誤型別之敘述與實測不符:給 `{}`、`{a:1}`、`[]` 於修前得 `TypeError … (reading '0')`,非審查者所稱之 `rId is NaN`)**;其中 2 條為實質缺陷(假值不拒、圖鍵內無效值不提示)、1 條為副作用加倍之邊界、3 條為測試鑑別力與過時敘述.教訓:README 寫「X 會 reject」時須逐值各配一案;再次跑變異檢測時對外審後之最終程式整套重跑(第 3 輪 68 個變異:殺 64、2 等價、2 逾時),等價與逾時之證據須對最終程式重跑,不沿用舊輪之輸出.審查者提示詞須明禁 shell(本輪仍有 2 次 `bash (echo …)` 被自動拒絕,以 `continueLoopOnDeny` 繼續).
 
+## 2026-12-31 外審發現之修正(fc1928,晚於 1.0.102)
+
+- **「會遺失者」列不完,改列「不算內容者」**:整段取代時,原以清單列舉會遺失之元素,欄位標記、超連結、註解、修訂、不斷行連字號皆漏列而靜默遺失.改為只列不算內容之元素,其餘一律拒絕,日後 Word 新增之元素亦落在拒絕一側.
+- **docxtemplater 3.71.3 之 `renderAsync` 走模組之 `resolve`**:`resolve` 不處理者回假值,處理者須回 Promise.原寫法於空值時直接回物件 `{ value }`,docxtemplater 對其呼叫 `.then` 而失敗;在迴圈內得到 `moduleResolved.then is not a function`,在文件頂層則只看得到其後續之 `Cannot read properties of undefined (reading 'length')`(原錯誤不是陣列,被略過).空值改以 Promise 原樣交回、由 `render` 處理,兩條路徑才同一結果.
+- **標籤可被 Word 拆成數段文字(`w:r`)**:前後之 `w:r` 空殼不算內容,空值案須另以拆開之標籤驗,只用單一 `w:t` 之範本驗不到.
+- **名稱為空之標籤(`[[]]`、`[[ ]]`)docxtemplater 照收**,其 part 之 `value` 為空字串,只看文字內容會當成沒有內容;判斷同段有無其他標籤須看 part 之種類.
+- **範本之 xml 註解內含 `<` 者,docxtemplater 於詞法分析即拒收**(`An XML file has invalid xml`),測試樣本之註解只能含 `>`.
+- **模組之 `resolve` 回假值時,docxtemplater 改走預設解析並詢問 `nullGetter`**:預設之 `nullGetter` 對模組之標籤回空字串,看不出差別;測試須帶會拋錯之 `nullGetter` 才分辨得出.
+- **判定路徑是否指資料夾須用原值**:`path.resolve` 會去掉結尾之分隔字元與 `.`,轉絕對路徑後即分不出.
+- **`getOptReader` 之 `known` 只列短識別字之鍵名**:不以數字起首、英數字與底線、至多 32 字元;其餘只提示有未宣告之鍵,為避免把使用者資料寫入日誌之設計,不是缺陷.
+
 ## 2026-12-29 四份外審之修正(晚於 1.0.101)
 
 - **`expandTo` 可由各 part 自帶**(docxtemplater 3.71.3 之 `traits.expandToOne`:`part.expandTo || options.expandTo`):`[[%%key]]` 之範本為整個 `w:p`,卻與行內圖同用 `w:t`,輸出成為 `w:r` 內含 `w:p`.於 `parse` 給 `expandTo: "w:p"` 即整段取代.

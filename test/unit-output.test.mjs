@@ -4,6 +4,7 @@ import assert from 'assert/strict'
 import Docxtemplater from 'docxtemplater'
 import PizZip from 'pizzip'
 import wtd from '../src/WTmperDocx.mjs'
+import ImageModule from '../src/imageModule/index.mjs'
 import { makePng, makeJpeg, sha256 } from './tools/imageFixture.mjs'
 import { run, para, cell, buildDocx, readPart, readBody, listParas, listImageRels } from './tools/docxFixture.mjs'
 
@@ -317,13 +318,36 @@ describe('unit-output', function() {
         let center = { parent: 'w:body', centered: true, drawings: 1 }
         let plain = { parent: 'w:body', centered: false, drawings: 0 }
 
+        let mark = 'w:id="9" w:author="a" w:date="2026-01-01T00:00:00Z"' //追蹤修訂之屬性
+
+        //沒有內容之元素, 同段有這些者照常取代
+        let allowed = {
+            '書籤': '<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/>',
+            '上次分頁位置': '<w:r><w:lastRenderedPageBreak/></w:r>',
+            '校對標記': '<w:proofErr w:type="spellStart"/><w:proofErr w:type="spellEnd"/>',
+            '定位字元': '<w:r><w:tab/></w:r>',
+            '對齊定位字元': '<w:r><w:ptab w:relativeTo="margin" w:alignment="center" w:leader="none"/></w:r>',
+            '文字格式': '<w:r><w:rPr><w:rFonts w:ascii="A&gt;B"/><w:b/></w:rPr></w:r>',
+            '文字格式(其內有成對之元素)': '<w:r><w:rPr><w:rFonts w:ascii="A"></w:rFonts><w:b/></w:rPr></w:r>',
+            '文字格式之修訂(其內另有一層格式)': `<w:r><w:rPr><w:b/><w:rPrChange ${mark}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr></w:r>`,
+            '文字格式之修訂(其內之格式為空)': `<w:r><w:rPr><w:b/><w:rPrChange ${mark}><w:rPr/></w:rPrChange></w:rPr></w:r>`,
+            '插入之修訂(其內為空白)': `<w:ins ${mark}><w:r><w:t xml:space="preserve"> </w:t></w:r></w:ins>`,
+            '可編輯範圍': '<w:permStart w:id="1" w:edGrp="everyone"/><w:permEnd w:id="1"/>',
+            '屬性值含>': '<w:bookmarkStart w:id="1" w:name="a>b"/><w:bookmarkEnd w:id="1"/>',
+            '空白文字': '<w:r><w:t xml:space="preserve"> </w:t></w:r><w:r><w:t/></w:r>',
+            'xml註解': '<!-- a>b -->', //註解內含<者為docxtemplater拒收之範本
+            '處理指令': '<?note a>b?>',
+        }
+
         it('所在段落整段換為一個置中段落, 前後段落不變; 段落與run帶屬性者、標籤被拆成數個run者亦同', async function() {
             for (let x of [
                 para('[[%%im]]'),
                 '<w:p w:rsidR="00AA"><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>[[%%im]]</w:t></w:r></w:p>',
                 `<w:p>${run('[[%')}${run('%im]]')}</w:p>`,
                 `<w:p>${run('  ')}${run(' [[%%im]] ')}${run('  ')}</w:p>`,
-                `<w:p><w:bookmarkStart w:id="0" w:name="_GoBack"/><w:r><w:lastRenderedPageBreak/><w:t>[[%%im]]</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p>`,
+                `<w:p><w:ins ${mark}>${run('[[%%im]]')}</w:ins></w:p>`, //標籤以追蹤修訂插入
+                `<w:p><w:pPr><w:jc w:val="left"/><w:pPrChange ${mark}><w:pPr><w:jc w:val="right"/></w:pPr></w:pPrChange></w:pPr><w:r><w:rPr><w:b/><w:rPrChange ${mark}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:t>[[%%im]]</w:t></w:r></w:p>`, //段落與標籤之格式皆有修訂
+                ...Object.values(allowed).map((v) => `<w:p>${v}${run('[[%%im]]')}${v}</w:p>`),
             ]) {
                 let fpOut = await render({ im: png }, para('A') + x + para('B'))
                 assert.deepEqual(listParas(readPart(fpOut)), [plain, center, plain], x)
@@ -364,13 +388,30 @@ describe('unit-output', function() {
             '數學式': `<w:p>${run('[[%%im]]')}<m:oMath xmlns:m="m"><m:r><m:t> </m:t></m:r></m:oMath></w:p>`,
             '數學式(標籤於其內)': '<w:p><m:oMath xmlns:m="m"><m:r><m:t>[[%%im]]</m:t></m:r></m:oMath></w:p>',
             '註腳': `<w:p>${run('[[%%im]]')}<w:r><w:footnoteReference w:id="2"/></w:r></w:p>`,
+            '欄位(結尾)': `<w:p>${run('[[%%im]]')}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>`,
+            '簡單欄位': `<w:p>${run('[[%%im]]')}<w:fldSimple w:instr=" PAGE "/></w:p>`,
+            '外層超連結': `<w:p><w:hyperlink r:id="rId1">${run('[[%%im]]')}</w:hyperlink></w:p>`,
+            '刪除之修訂文字': `<w:p>${run('[[%%im]]')}<w:del w:id="1" w:author="a"><w:r><w:delText> </w:delText></w:r></w:del></w:p>`,
+            '插入之修訂文字': `<w:p>${run('[[%%im]]')}<w:ins ${mark}>${run('x')}</w:ins></w:p>`,
+            '格式修訂之後之內容': `<w:p><w:r><w:rPr><w:b/><w:rPrChange ${mark}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr><w:cr/></w:r>${run('[[%%im]]')}</w:p>`,
+            '註解': `<w:p>${run('[[%%im]]')}<w:r><w:commentReference w:id="0"/></w:r></w:p>`,
+            '註解範圍': `<w:p><w:commentRangeStart w:id="0"/>${run('[[%%im]]')}<w:commentRangeEnd w:id="0"/></w:p>`,
+            '不斷行連字號': `<w:p>${run('[[%%im]]')}<w:r><w:noBreakHyphen/></w:r></w:p>`,
+            '符號': `<w:p>${run('[[%%im]]')}<w:r><w:sym w:font="Wingdings" w:char="F0E0"/></w:r></w:p>`,
+            '格式之後之內容': `<w:p><w:pPr><w:jc w:val="left"/><w:rPr/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:cr/></w:r>${run('[[%%im]]')}</w:p>`,
+            '無內容之格式之後之內容': `<w:p><w:r><w:rPr/><w:cr/></w:r>${run('[[%%im]]')}</w:p>`,
+            '名稱為空之標籤': `<w:p>${run('[[]]')}${run('[[%%im]]')}</w:p>`,
+            '分節(無內容)': `<w:p><w:pPr><w:sectPr/></w:pPr>${run('[[%%im]]')}</w:p>`,
             '分節': `<w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr>${run('[[%%im]]')}</w:p>`,
         }
         for (let [label, x] of Object.entries(conflicts)) {
             it(`同段另有${label}: reject並指出標籤, 不寫出檔案`, async function() {
-                let fpOut = `${fd}/o${seq++}.docx`
-                await assert.rejects(wtd({ im: png, text: 'T', rows: [{}, {}] }, tpl(para('A') + x), fpOut), msgOnly('im'))
-                assert.equal(fs.existsSync(fpOut), false)
+                //與該鍵有無值無關: 有值、空字串、null、未給
+                for (let data of [{ im: png }, { im: '' }, { im: null }, {}]) {
+                    let fpOut = `${fd}/o${seq++}.docx`
+                    await assert.rejects(wtd({ ...data, text: 'T', rows: [{}, {}] }, tpl(para('A') + x), fpOut), msgOnly('im'))
+                    assert.equal(fs.existsSync(fpOut), false)
+                }
             })
         }
 
@@ -381,6 +422,8 @@ describe('unit-output', function() {
                 (t) => cell(para(t)),
                 (t) => `<w:p>${run(' ')}${run(t)}${run(' ')}</w:p>`,
                 (t) => `<w:p>${run(` ${t} `)}</w:p>`,
+                (t) => `<w:p>${run(t.slice(0, 3))}${run(t.slice(3))}</w:p>`, //標籤拆成數段文字
+                ...Object.values(allowed).map((v) => (t) => `<w:p>${v}${run(t)}${v}</w:p>`),
             ]
             for (let body of bodies) {
                 let want = readBody(await render({}, body('[[%im]]')))
@@ -410,6 +453,55 @@ describe('unit-output', function() {
             let xml = readBody(await render({ im: png }, `<w:p>${run('before')}${run('[[%im]]')}${run('after')}</w:p>`))
             assert.deepEqual(listParas(`<w:body xmlns:w="w" xmlns:wp="wp" xmlns:r="r">${xml}</w:body>`), [{ parent: 'w:body', centered: false, drawings: 1 }])
             assert.ok(xml.includes('>before<') && xml.includes('>after<'))
+        })
+
+    })
+
+
+    describe('圖片模組之非同步套印(renderAsync)[O4][O5]', function() {
+
+        //以圖片模組直接套印, kind為'render'或'renderAsync', 回傳{ xml, rels }
+        async function renderBy(kind, body, data) {
+            let tmer = new Docxtemplater(new PizZip(buildDocx(body)), {
+                modules: [new ImageModule({
+                    getImage: (v) => fs.readFileSync(v),
+                    getSize: () => [10, 10],
+                    notAlone: (key) => {
+                        throw new Error(`not alone ${key}`)
+                    },
+                })],
+                paragraphLoop: true,
+                delimiters: { start: '[[', end: ']]' },
+                nullGetter: (part) => { //圖鍵之空值由圖片模組處理, 不詢問nullGetter
+                    throw new Error(`nullGetter ${part.value}`)
+                },
+            })
+            await tmer[kind](data)
+            let fp = `${fd}/o${seq++}.docx`
+            fs.writeFileSync(fp, tmer.getZip().generate({ type: 'nodebuffer' }))
+            return { xml: readBody(fp), rels: listImageRels(fp) }
+        }
+
+        it('空值(空字串、null、缺鍵): 行內圖與置中圖皆與同步套印相同, 段落保留', async function() {
+            for (let t of ['[[%im]]', '[[%%im]]']) {
+                for (let data of [{ im: '' }, { im: null }, {}]) {
+                    let want = await renderBy('render', para('A') + para(t) + para('B'), data)
+                    assert.equal(want.xml.split('<w:p>').length, 4)
+                    assert.deepEqual(await renderBy('renderAsync', para('A') + para(t) + para('B'), data), want)
+                }
+            }
+        })
+
+        it('多圖(行內、置中、迴圈, 其中有空值者): 關聯編號不重複, 與同步套印相同', async function() {
+            let body = para('[[%a]]') + para('[[%%b]]') + para('[[#rows]]') + para('[[%%r]]') + para('[[/rows]]')
+            let data = { a: png, b: png2, rows: [{ r: png2 }, { r: '' }, { r: png }] }
+            let want = await renderBy('render', body, data)
+            let got = await renderBy('renderAsync', body, data)
+            assert.deepEqual(listParas(`<w:body xmlns:w="w" xmlns:wp="wp" xmlns:r="r" xmlns:a="a" xmlns:pic="pic">${got.xml}</w:body>`).map((p) => p.drawings), [1, 1, 1, 0, 1])
+            let ids = got.rels['word/_rels/document.xml.rels'].map((v) => v[0])
+            assert.equal(ids.length, 4)
+            assert.equal(new Set(ids).size, 4)
+            assert.deepEqual(got, want)
         })
 
     })

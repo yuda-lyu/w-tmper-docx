@@ -14,7 +14,7 @@ import { para, buildDocx, readBody } from './tools/docxFixture.mjs'
 //  [C2] INP-07: 因輸入值無效而reject時, 該值為Promise(或具then者)者其後續之拒絕不再成為未處理之拒絕; 未讀到之鍵不走訪
 //  [C3] INP-01: fpOut於入口轉為絕對路徑, Windows上名稱為其他程式無法開啟或刪除者先於讀取模板即reject
 //  [C4] INP-03: kpWidthMax、kpHeightMax於入口逐鍵讀出, 其後被改寫不影響; 無效值於opt.debug為true時提示, 不論該圖是否輸出; 表內名為debug、funLog之鍵為圖鍵
-//  [C5] INP-08: opt含未宣告之鍵, 於opt.debug為true時提示一次, 不含鍵名與值
+//  [C5] INP-08: opt含未宣告之鍵, 於opt.debug為true時提示一次, 鍵名為英數字與底線組成之短名者含鍵名, 其餘不含; 皆不含值
 //  [C6] INP-05: 只認資料自有之鍵; 訊息內之鍵名至多64字元且不切開代理對
 //  [C7] INP-02: 圖鍵之函數值於每個標籤出現處各呼叫一次
 //  [C8] INP-09: 讀取模板、套印與寫檔於呼叫當下同步完成; kpData不複製, 各值於套印至該標籤時才讀取
@@ -158,6 +158,28 @@ describe('unit-check', function() {
                 await assert.rejects(wtd({}, `${fd}/none.docx`, `${fd}/${name}`), { message: 'invalid fpOut: must not contain a name that is reserved on Windows or ends with a dot or space' })
             })
         }
+
+        it('以分隔字元結尾, 或末段為.、..者指資料夾: 先於讀取模板即reject, 不寫出檔案', async function() {
+            let f = `${fd}/dir${seq++}`
+            fs.mkdirSync(f)
+            let seps = path.sep === '\\' ? ['/', '\\'] : ['/']
+            let tails = seps.flatMap((s) => [`${s}o.docx${s}`, `${s}${s}`, `${s}.`, `${s}..`, `${s}o.docx${s}.`])
+            for (let fpOut of [...tails.map((t) => `${f}${t}`), '.', '..', './']) {
+                //模板不存在, 故未先檢查者得到ENOENT
+                await assert.rejects(wtd({}, `${fd}/none.docx`, fpOut), { message: 'invalid fpOut: must be a file path' }, fpOut)
+            }
+            assert.deepEqual(fs.readdirSync(f), [])
+        })
+
+        it('檔名含.或..而不是該兩者本身, 或路徑中段為.、..者照常寫出', async function() {
+            let f = `${fd}/dir${seq++}`
+            fs.mkdirSync(`${f}/sub`, { recursive: true })
+            let fpTmp = tpl(para('[[text]]'))
+            for (let [fpOut, name] of [[`${f}/..a.docx`, '..a.docx'], [`${f}/./b.docx`, 'b.docx'], [`${f}/sub/../c`, 'c'], [`${f}//d.docx`, 'd.docx']]) {
+                await wtd({ text: 'x' }, fpTmp, fpOut)
+                assert.ok(fs.statSync(`${f}/${name}`).isFile(), name)
+            }
+        })
 
         it('相對路徑於入口解析: 套印期間改變工作目錄不影響寫出位置', async function() {
             let cwd = process.cwd()

@@ -23,9 +23,11 @@
  *   - getNextImageName skips image_generated_N.png names that already exist in the template zip, so that the generated
  *     file keeps the .png extension (upstream falls back to "<name>(1)" in ImgManager, giving the extension "png(1)").
  *   - "%%" tags replace the whole paragraph (expandTo "w:p"); upstream replaced only the w:t, leaving a w:p inside a w:r.
- *     options.notAlone(tagName) is called (and must throw) when the paragraph holds anything else that would be lost;
- *     an empty value removes only the w:t, as for "%" tags, so the paragraph is kept.
- *   - render keeps one ImgManager per xml file, so that the relationship ids of the file are scanned only once.
+ *     options.notAlone(tagName) is called (and must throw) when the paragraph holds anything except the elements known to
+ *     have no content (emptyElements, paragraph and run properties, blank text); an empty value removes only the w:t, as
+ *     for "%" tags, so the paragraph is kept.
+ *   - render and resolve share one ImgManager per xml file (getImgManager), so that the relationship ids of the file are
+ *     scanned only once; resolve leaves an empty value to render.
  */
 /* eslint-disable */
 
@@ -47,17 +49,54 @@ function isNaN(number) {
 
 var moduleName = "open-xml-templating/docxtemplater-image-module";
 
-// w-tmper-docx: elements of a paragraph that a centered image would silently drop (besides text and other tags)
-var lostElementRegex = /<(?:m:oMath|w:(?:br|cr|sym|drawing|pict|object|fldSimple|instrText|footnoteReference|endnoteReference|sectPr))[\s\/>]/;
+// w-tmper-docx: elements of a paragraph that have no content; a centered image may replace them, anything else would be silently dropped
+// (w:ins is the wrapper of a tracked insertion: what it holds is read as the rest)
+var emptyElements = ["w:p", "w:r", "w:t", "w:tab", "w:ptab", "w:bookmarkStart", "w:bookmarkEnd", "w:permStart", "w:permEnd", "w:lastRenderedPageBreak", "w:proofErr", "w:ins"];
 
-function isLost(part) {
-	if (part.type === "placeholder") {
+// w-tmper-docx: a comment, a processing instruction, a tag (its quoted attribute values may hold ">") or a text
+var tokenRegex = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s\/>]+)(?:"[^"]*"|'[^']*'|[^>"'])*?(\/?)>|[^<]+/g;
+
+// w-tmper-docx: whether the parts on one side of a tag hold content; the xml of one side is not balanced, so it is read token by token
+function hasContent(parts) {
+	if (parts.some(isPlaceholder)) {
 		return true;
 	}
-	if (part.type === "content" && part.position === "insidetag") {
-		return /\S/.test(part.value);
-	}
-	return lostElementRegex.test(part.value);
+	var xml = parts.map(function (p) {
+		return p.value;
+	}).join("");
+	var inPr = null; // the w:pPr or w:rPr being read: formatting only, except a section break
+	var depth = 0; // a tracked change of the formatting holds another w:pPr or w:rPr
+	return Array.from(xml.matchAll(tokenRegex)).some(function (m) {
+		var isEnd = m[1] === "/";
+		var name = m[2];
+		if (name === undefined) {
+			return m[0][0] !== "<" && /\S/.test(m[0]);
+		}
+		if (name === "w:sectPr") {
+			return true;
+		}
+		if (inPr !== null) {
+			if (name === inPr && m[3] !== "/") {
+				depth += isEnd ? -1 : 1;
+				if (depth === 0) {
+					inPr = null;
+				}
+			}
+			return false;
+		}
+		if (name === "w:pPr" || name === "w:rPr") {
+			if (!isEnd && m[3] !== "/") {
+				inPr = name;
+				depth = 1;
+			}
+			return false;
+		}
+		return emptyElements.indexOf(name) === -1;
+	});
+}
+
+function isPlaceholder(part) {
+	return part.type === "placeholder";
 }
 
 function isTag(part) {
@@ -147,7 +186,7 @@ var ImageModule = function () {
 				expandTo: expandTo,
 				getInner: function getInner(_ref) {
 					var part = _ref.part;
-					if (part.centered && (_ref.leftParts.some(isLost) || _ref.rightParts.some(isLost))) {
+					if (part.centered && (hasContent(_ref.leftParts) || hasContent(_ref.rightParts))) {
 						notAlone(part.value);
 					}
 					return part;
@@ -179,11 +218,7 @@ var ImageModule = function () {
 				return this.getRenderedPart(part, tagValue.rId, tagValue.sizePixel);
 			}
 
-			var imgManager = this.imgManagers[options.filePath];
-			if (!imgManager) {
-				imgManager = new ImgManager(this.zip, options.filePath, this.xmlDocuments);
-				this.imgManagers[options.filePath] = imgManager;
-			}
+			var imgManager = this.getImgManager(options.filePath);
 			var imgBuffer = this.options.getImage(tagValue, part.value);
 			var rId = imgManager.addImageRels(this.getNextImageName(), imgBuffer);
 			var sizePixel = this.options.getSize(imgBuffer, tagValue, part.value);
@@ -194,7 +229,6 @@ var ImageModule = function () {
 		value: function resolve(part, options) {
 			var _this = this;
 
-			var imgManager = new ImgManager(this.zip, options.filePath, this.xmlDocuments);
 			if (!part.type === "placeholder" || part.module !== moduleName) {
 				return null;
 			}
@@ -202,8 +236,9 @@ var ImageModule = function () {
 				part: part
 			});
 			if (!value) {
-				return { value: this.fileTypeConfig.tagTextXml };
+				return Promise.resolve(value);
 			}
+			var imgManager = this.getImgManager(options.filePath);
 			return new Promise(function (resolve) {
 				var imgBuffer = _this.options.getImage(value, part.value);
 				resolve(imgBuffer);
@@ -219,6 +254,16 @@ var ImageModule = function () {
 					};
 				});
 			});
+		}
+	}, {
+		key: "getImgManager",
+		value: function getImgManager(filePath) {
+			var imgManager = this.imgManagers[filePath];
+			if (!imgManager) {
+				imgManager = new ImgManager(this.zip, filePath, this.xmlDocuments);
+				this.imgManagers[filePath] = imgManager;
+			}
+			return imgManager;
 		}
 	}, {
 		key: "getRenderedPart",

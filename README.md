@@ -78,6 +78,12 @@ test()
 
 ## Breaking changes
 
+### After 1.0.102
+| 改前 | 改後 | 使用端怎麼改 |
+| --- | --- | --- |
+| 置中圖 `[[%%key]]` 與欄位標記、超連結、註解、刪除之修訂、內容控制項、不斷行連字號等同段時,只留下圖片 | reject `invalid fpTmp: must have the centered image tag [[%%key]] alone in its paragraph`,不論該鍵有無值.同段只可另有空白、定位字元、書籤、可編輯範圍、校對標記與段落及文字之格式(含格式之修訂);標籤本身可為插入之修訂 | 模板內把 `[[%%key]]` 移到自己的段落 |
+| `fpOut` 以路徑分隔字元結尾,或末段為 `.`、`..` 時,去掉後當成檔名寫出 | 先於讀取模板 reject `invalid fpOut: must be a file path` | 給含檔名之路徑 |
+
 ### After 1.0.101
 | 改前 | 改後 | 使用端怎麼改 |
 | --- | --- | --- |
@@ -90,7 +96,7 @@ test()
 | `kpWidthMax`、`kpHeightMax` 內之 `debug`、`funLog` 會開啟該表自己之警告 | 兩者只當成圖鍵;警告只由 `opt.debug`、`opt.funLog` 決定 | 改寫在 `opt` 最外層 |
 | 套印期間改寫 `kpWidthMax`、`kpHeightMax` 會影響其後之圖 | 於入口讀取一次,其後改寫不影響本次 | 呼叫前就把上限定好 |
 
-另修正:頁首、頁尾等檔名含 `_`、`-`、`.`、非英數字,或位於子資料夾時,圖片關聯會寫到錯誤之檔案而不顯示,現依檔案各自之位置寫入.`opt.debug: true` 時,`kpWidthMax`、`kpHeightMax` 之無效值不論該圖是否輸出皆提示,`opt` 含未宣告之鍵(如拼錯)者提示該鍵名,各一次.圖片多時套印較快,輸出不變.
+另修正:頁首、頁尾等檔名含 `_`、`-`、`.`、非英數字,或位於子資料夾時,圖片關聯會寫到錯誤之檔案而不顯示,現依檔案各自之位置寫入.`opt.debug: true` 時,`kpWidthMax`、`kpHeightMax` 之無效值不論該圖是否輸出皆提示,`opt` 含未宣告之鍵(如拼錯)者亦提示(鍵名為英數字與底線組成之短名者列出鍵名,其餘只提示有未宣告之鍵),各一次.圖片多時套印較快,輸出不變.
 
 ### After 1.0.81
 - **Missing text keys reject**: every text tag `[[key]]` of the template needs a value in `kpData`. A missing key, `undefined` or `null` now rejects with `invalid kpData.<key>: must be provided (not undefined or null, use an empty string for blank)` and writes no file; previously the document got the literal text `undefined`. Give `''` for a blank. Unchanged: a missing or empty image key `[[%key]]` produces no image, and a missing list key `[[#list]]` renders nothing.
