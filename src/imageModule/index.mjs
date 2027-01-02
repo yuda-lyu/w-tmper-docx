@@ -25,7 +25,7 @@
  *   - "%%" tags replace the whole paragraph (expandTo "w:p"); upstream replaced only the w:t, leaving a w:p inside a w:r.
  *     options.notAlone(tagName) is called (and must throw) when the paragraph holds anything except the elements known to
  *     have no content (emptyElements, paragraph and run properties, blank text); an empty value removes only the w:t, as
- *     for "%" tags, so the paragraph is kept.
+ *     for "%" tags, so the paragraph is kept. A blank may be written as a character reference (readCharRefs).
  *   - render and resolve share one ImgManager per xml file (getImgManager), so that the relationship ids of the file are
  *     scanned only once; resolve leaves an empty value to render.
  */
@@ -56,6 +56,16 @@ var emptyElements = ["w:p", "w:r", "w:t", "w:tab", "w:ptab", "w:bookmarkStart", 
 // w-tmper-docx: a comment, a processing instruction, a tag (its quoted attribute values may hold ">") or a text
 var tokenRegex = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<(\/?)([^\s\/>]+)(?:"[^"]*"|'[^']*'|[^>"'])*?(\/?)>|[^<]+/g;
 
+// w-tmper-docx: text with its decimal and hexadecimal character references replaced by the characters. What is not a reference to a character
+// of xml 1.0 (&#0;, &#11;, &nbsp;) is left as it is, so it is read as content; so are the five predefined entities, none of which is a blank
+function readCharRefs(text) {
+	return text.replace(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g, function (ref, hex, dec) {
+		var code = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+		var isChar = code === 9 || code === 10 || code === 13 || code >= 32 && code <= 0x10ffff;
+		return isChar ? String.fromCodePoint(code) : ref;
+	});
+}
+
 // w-tmper-docx: whether the parts on one side of a tag hold content; the xml of one side is not balanced, so it is read token by token
 function hasContent(parts) {
 	if (parts.some(isPlaceholder)) {
@@ -70,7 +80,7 @@ function hasContent(parts) {
 		var isEnd = m[1] === "/";
 		var name = m[2];
 		if (name === undefined) {
-			return m[0][0] !== "<" && /\S/.test(m[0]);
+			return m[0][0] !== "<" && /\S/.test(readCharRefs(m[0]));
 		}
 		if (name === "w:sectPr") {
 			return true;

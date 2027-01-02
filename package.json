@@ -1,17 +1,16 @@
 {
   "name": "w-tmper-docx",
-  "version": "1.0.103",
+  "version": "1.0.104",
   "description": "以docx模板套印文字、清單與圖片產生文件之工具",
   "main": "dist/w-tmper-docx.umd.js",
   "dependencies": {
-    "docxtemplater": "^3.71.3",
+    "docxtemplater": "^3.72.0",
     "image-size": "^2.4.0",
-    "json5": "^2.2.3",
     "pizzip": "^3.3.0",
-    "wsemi": "^1.9.132"
+    "wsemi": "^1.9.137"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.49"
+    "w-package-tools": "^1.1.51"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

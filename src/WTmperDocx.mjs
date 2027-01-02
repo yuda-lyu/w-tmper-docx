@@ -4,33 +4,28 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import strTruncate from 'wsemi/src/strTruncate.mjs'
+import maskDiagCtrl from 'wsemi/src/maskDiagCtrl.mjs'
+import getDiagBriefErr from 'wsemi/src/getDiagBriefErr.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
-import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
-import fsRealPath from 'wsemi/src/fsRealPath.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import PizZip from 'pizzip'
 import Docxtemplater from 'docxtemplater'
 import ImageModule from './imageModule/index.mjs'
+import fixDocPrIds from './fixDocPrIds.mjs'
 import sizeOf from 'image-size'
 
 
-//rejectValue, 因輸入值無效而拋錯: 該值為Promise(或具then者)時先掛上忽略之拒絕處理, 使其後續之拒絕不成為未處理之拒絕(呼叫端已由本函數之reject得知該值無效)
+//rejectValue, 因輸入值無效而拋錯: 該值為Promise時先以pm2resolve收下, 使其後續之拒絕不成為未處理之拒絕(呼叫端已由本函數之reject得知該值無效); 只有then之物件不啟動
 let rejectValue = (v, msg) => {
-    try {
-        Promise.resolve(v).catch(() => {})
-    }
-    catch (err) {
-        //取不到then或constructor者無從掛上, 仍以msg拋錯
-    }
+    pm2resolve(() => v)()
     throw new Error(msg)
 }
 
 
-//cleanKey, 訊息內之鍵名: 控制字元換成?, 至多64字元(不切開代理對)
-let cleanKey = (key) => {
-    let s = Array.from(String(key)).map((c) => (c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127 ? '?' : c)).join('')
-    return strTruncate(s, 64, { ellipsis: '' })
-}
+//cleanKey, 訊息內之鍵名: 控制字元、零寬與方向控制字元、行與段分隔字元換成?, 至多64字元(不切開代理對)
+let cleanKey = (key) => strTruncate(maskDiagCtrl(String(key)), 64, { ellipsis: '' })
 
 
 //isSize, 圖片之寬或高是否有效
@@ -48,28 +43,35 @@ let ownKeys = (o) => {
 }
 
 
-//toTarget, 寫入之實際位置: fpOut為連結時寫入其所指(連結保留, 所指尚不存在者亦同); 取不到(如循環連結)時用原路徑, 由寫檔函數回報
-let toTarget = (fpOut) => {
-    if (fsGetEntryKind(fpOut).success !== 'link') {
-        return fpOut
+//readFile, 讀入檔案, name為訊息內之名稱; 失敗時訊息不含路徑, 系統錯誤碼附於code, 原錯誤(其訊息含路徑)於cause
+let readFile = (fp, name) => {
+    try {
+        return fs.readFileSync(fp)
     }
-    return fsRealPath(fpOut) ?? fpOut
+    catch (cause) {
+        let { message } = getDiagBriefErr(cause, { format: 'error' })
+        throw Object.assign(new Error(`failed to read ${name}: ${message}`, { cause }), { code: cause.code })
+    }
 }
 
 
-//isFdPath, 路徑是否指資料夾: 以分隔字元結尾, 或末段為'.'、'..'; path.resolve會去掉這些而成為資料夾名稱, 故須以原值判定
+//isFdPath, 路徑是否指資料夾: 以分隔字元結尾, 或末段為'.'、'..'; 轉為絕對路徑時可能去掉末段之'.'、'..', 故須以原值判定
 let regSep = path.sep === '\\' ? /[\\/]/ : /\//
 let isFdPath = (fp) => ['', '.', '..'].includes(fp.split(regSep).pop())
 
 
-//writeOut, 先完整寫入同資料夾之暫存檔再取代fpOut, 失敗時既有之fpOut不變; 上層資料夾不自動建立; 訊息以fpOut稱之且不含路徑, 有系統錯誤碼者附於code
+//writeOut, 先完整寫入同資料夾之暫存檔再取代fpOut, 失敗時既有之fpOut不變; 上層資料夾不自動建立; fpOut為連結時寫入其所指(連結保留, 所指尚不存在者亦同)
+//  訊息以fpOut稱之且不含路徑; 有系統錯誤碼者附於code, 暫存檔清除不了者附於leftovers(含路徑)
 let writeOut = (fpOut, buff) => {
-    let { error } = fsWriteBufferAtomic(toTarget(fpOut), buff, { createParent: false })
+    let { error, leftovers } = fsWriteBufferAtomic(fpOut, buff, { createParent: false, followLink: true, name: 'fpOut' })
     if (error) {
         let msg = isestr(error) ? error : error.message
-        let err = new Error(msg.startsWith('invalid fp: ') ? msg.replace('invalid fp: ', 'invalid fpOut: ') : `failed to write fpOut: ${msg}`)
+        let err = new Error(msg.startsWith('invalid fpOut: ') ? msg : `failed to write fpOut: ${msg}`)
         if (error.code !== undefined) {
             err.code = error.code
+        }
+        if (leftovers !== undefined) {
+            err.leftovers = leftovers
         }
         throw err
     }
@@ -84,12 +86,14 @@ let writeOut = (fpOut, buff) => {
  * 置中圖：[[%%keyImage]]以一個置中之圖片段落取代標籤所在之整個段落，標籤須獨立成段；同段只可另有空白、定位字元、書籤、可編輯範圍、校對標記與段落及文字之格式(含格式之修訂)，標籤本身可為插入之修訂，有其他內容(文字、標籤、圖片、分頁符號、註腳、欄位、超連結、註解、刪除之修訂、內容控制項等)時，不論該鍵有無值皆reject(訊息'invalid fpTmp: must have the centered image tag [[%%<鍵>]] alone in its paragraph')；空值不產生圖而保留原段落
  * 輸入檢查：kpData、fpTmp與fpOut為必須參數，於讀寫任何檔案前檢查；kpData須為一般物件，否則reject(訊息'invalid kpData: must be an object')；fpTmp與fpOut須為非空字串且不含NUL字元，否則reject(訊息'invalid fpTmp: must be …'、'invalid fpOut: must be …')，數字不再被fs當成檔案描述符(fd)而讀寫stdin或stdout；fpOut以路徑分隔字元結尾，或末段為'.'、'..'者指資料夾，reject 'invalid fpOut: must be a file path'；於Windows，fpOut之路徑不得含NUL、AUX等保留名稱(不帶副檔名者)或以點、空白結尾之名稱
  * 執行時點：讀取模板、套印與寫檔皆於呼叫當下同步完成，回傳之Promise只用於告知成敗；opt於入口讀取一次；kpData不複製，各值於套印至該標籤時才讀取，故kpData內之函數與存取器不可於執行期間改動kpData
- * 寫檔：先完整寫入同資料夾之暫存檔再取代fpOut，失敗時reject(有系統錯誤碼者附於code)且既有之fpOut不變；上層資料夾須已存在；fpOut可與fpTmp為同一檔(以結果取代模板)，為檔案之符號連結時寫入其所指之檔，為硬連結時只取代fpOut這個名稱
+ * 讀檔：模板或圖檔讀取失敗時reject，訊息為'failed to read fpTmp: …'或'failed to read kpData.<鍵>: …'，不含路徑；系統錯誤碼附於code，原錯誤(其訊息含路徑)附於cause
+ * 寫檔：先完整寫入同資料夾之暫存檔再取代fpOut，失敗時reject(訊息不含路徑，有系統錯誤碼者附於code)且既有之fpOut不變；暫存檔無法清除時，錯誤另帶leftovers，為[{ fp, error }]陣列，fp為殘留檔之路徑，沒有殘留時無此屬性。所在資料夾須已存在且可寫，只有既有之fpOut本身可寫而資料夾不可寫者會reject。取代後之fpOut為新檔，擁有者、存取控制清單與建立時間依新檔；Linux、macOS沿用原檔之讀、寫、執行權限。fpOut可與fpTmp為同一檔(以結果取代模板)，為檔案之符號連結時寫入其所指之檔，為硬連結時只取代fpOut這個名稱
+ * 圖形編號：產出之文件內全部圖形物件(wp:docPr)之id為1至2147483647之整數且不重複；重複或不合範圍者改為最小之未使用號，第一次出現者不變，含模板自己之圖形(如放在迴圈內而被複製者)
  * 圖檔命名：套印後之圖檔存為word/media/image_generated_N.png，N自1起遞增，模板內已有同名檔(如以本函數輸出再套印)時跳過該號，不會出現副檔名為.png(1)之圖檔
  *
  * @param {Object} kpData 輸入轉換物件，須為一般物件(原型為Object.prototype或null；陣列、Map、類別實例等會reject)，模板內取代用鍵需用中括號包住，若鍵為keyText，模板內須須取代文字給予[[keyText]]，若鍵為keyImage，模板內須須取代文字須多給予%，也就是給予[[%keyImage]]，圖片須置中成段者給予[[%%keyImage]]
  * @param {String} fpTmp 輸入docx模板檔案路徑字串，須為非空字串且不含NUL字元，僅支援docx，非docx(如pptx)模板會reject
- * @param {String} fpOut 輸入取代後輸出檔案路徑字串，須為非空字串且不含NUL字元，相對路徑於呼叫當下依工作目錄解析，上層資料夾須已存在
+ * @param {String} fpOut 輸入取代後輸出檔案路徑字串，須為非空字串且不含NUL字元，相對路徑於呼叫當下依工作目錄解析(Linux、macOS上連結之後之'..'為其所指處之上層，同系統之解析)，所在資料夾須已存在且可寫
  * @param {Object} [opt={}] 輸入設定物件，須為一般物件(原型為Object.prototype或null)，只讀其自有屬性，預設{}
  * @param {Number} [opt.widthMaxDef=1000] 輸入預設圖最大寬度數字，須大於0(數字字串亦可)，單位px，無效(0、負數、非數字、Infinity等)取預設，預設1000
  * @param {Number} [opt.heightMaxDef=1000] 輸入預設圖最大高度數字，須大於0(數字字串亦可)，單位px，無效取預設，預設1000
@@ -135,7 +139,7 @@ let WTmpertmerx = async(kpData, fpTmp, fpOut, opt = {}) => {
     }
 
     //fpOutAbs, 於入口轉為絕對路徑(kpData內之函數值於套印時執行, 其改變工作目錄不影響寫出位置); Windows上其他程式無法開啟或刪除之名稱先於讀取模板即拒
-    let fpOutAbs = path.resolve(fpOut)
+    let fpOutAbs = fsGetAbsPath(fpOut)
     let msgName = chkPath(fpOutAbs, 'fpOut', { winName: true })
     if (msgName !== '') {
         throw new Error(msgName)
@@ -172,7 +176,7 @@ let WTmpertmerx = async(kpData, fpTmp, fpOut, opt = {}) => {
     let heightMaxs = readSizes('kpHeightMax', 'opt.heightMaxDef')
 
     //buffIn, 讀入 Word 檔為二進位
-    let buffIn = fs.readFileSync(fpTmp)
+    let buffIn = readFile(fpTmp, 'fpTmp')
 
     //zip, 使用pizzip解壓縮
     let zip = new PizZip(buffIn)
@@ -190,7 +194,7 @@ let WTmpertmerx = async(kpData, fpTmp, fpOut, opt = {}) => {
                 throw new Error(msg)
             }
 
-            let buff = fs.readFileSync(tagValue)
+            let buff = readFile(tagValue, `kpData.${cleanKey(tagName)}`)
 
             return buff
 
@@ -265,10 +269,12 @@ let WTmpertmerx = async(kpData, fpTmp, fpOut, opt = {}) => {
     tmer.render(kpData)
     // console.log('tmer', tmer)
 
+    //fixDocPrIds, 圖模組之圖為固定編號, 迴圈內之圖形亦隨之複製, 故於套印完成後使全部圖形之編號不重複
+    let zipOut = tmer.getZip()
+    fixDocPrIds(zipOut)
+
     //buffOut, 轉出新二進位數據
-    let buffOut = tmer
-        .getZip()
-        .generate({ type: 'nodebuffer' })
+    let buffOut = zipOut.generate({ type: 'nodebuffer' })
     // console.log('buffOut', buffOut)
 
     //writeOut

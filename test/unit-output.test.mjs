@@ -10,11 +10,14 @@ import { run, para, cell, buildDocx, readPart, readBody, listParas, listImageRel
 
 
 //輸出之寫檔與結構. 規格來源(各案註解以[O?]標明), 皆為src/WTmperDocx.mjs之JSDoc與sgud/rule/rulebook.md:
-//  [O1] OUT-01: 先完整寫入同資料夾之暫存檔再取代fpOut; 失敗時reject帶系統錯誤碼之Error(訊息不含路徑), 既有之fpOut不變, 不留暫存檔; 上層資料夾不自動建立
+//  [O1] OUT-01: 先完整寫入同資料夾之暫存檔再取代fpOut; 失敗時reject帶系統錯誤碼之Error(訊息不含路徑), 既有之fpOut不變, 不留暫存檔; 上層資料夾不自動建立; 暫存檔清除不了者附於leftovers; 所在資料夾須可寫
 //  [O2] IMG-04: part '<夾>/<名>.xml'之圖關聯存於'<夾>/_rels/<名>.xml.rels', Target相對於該夾
 //  [O3] IMG-05: 圖片之寬高須為大於0之有限數, 否則reject 'invalid kpData.<鍵>: must be an image with valid dimensions'
 //  [O4] IMG-06: [[%%key]]以整段取代其所在之段落(w:p不得位於w:r內); 同段另有內容者reject; 空值者段落保留
+//       判定空白前先還原字元參照
 //  [O5] IMG-07: 關聯編號於各關聯檔只掃描一次, 其後遞增
+//  [O6] IMG-08: 產出之文件內全部wp:docPr之id為1~2147483647之整數且不重複; 第一次出現者不變, 其餘改為最小之未使用號; 只改該屬性值
+//  [O7] INP-10: 模板或圖檔讀取失敗時, 訊息不含路徑, 系統錯誤碼附於code, 原錯誤附於cause
 
 
 let fd = path.resolve('./test/_tmp/output')
@@ -22,15 +25,15 @@ let png = `${fd}/a.png` //200x100
 let png2 = `${fd}/b.png` //60x40
 let seq = 0
 
-function tpl(body, headers) {
+function tpl(body, headers, parts) {
     let fp = `${fd}/t${seq++}.docx`
-    fs.writeFileSync(fp, buildDocx(body, headers))
+    fs.writeFileSync(fp, buildDocx(body, headers, parts))
     return fp
 }
 
-async function render(data, body, headers) {
+async function render(data, body, headers, parts) {
     let fpOut = `${fd}/o${seq++}.docx`
-    await wtd(data, tpl(body, headers), fpOut)
+    await wtd(data, tpl(body, headers, parts), fpOut)
     return fpOut
 }
 
@@ -107,8 +110,25 @@ describe('unit-output', function() {
                 throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
             }, () => getErr(wtd({ text: 'x' }, fpTmp, `${f}/o.docx`)))
             assert.equal(err && err.code, 'EIO')
+            assert.equal('leftovers' in err, false)
             assert.equal(fs.readFileSync(`${f}/o.docx`, 'utf8'), 'OLD CONTENT')
             assert.deepEqual(fs.readdirSync(f), ['o.docx'])
+        })
+
+        it('就位與清除暫存檔皆失敗: 錯誤帶leftovers指出殘留之檔, 訊息不含路徑, 既有輸出檔內容不變', async function() {
+            let f = mkFd()
+            fs.writeFileSync(`${f}/o.docx`, 'OLD CONTENT')
+            let fpTmp = tpl(para('[[text]]'))
+            let fail = () => () => {
+                throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+            }
+            let err = await withFs('renameSync', fail, () => withFs('unlinkSync', fail, () => getErr(wtd({ text: 'x' }, fpTmp, `${f}/o.docx`))))
+            assert.deepEqual([err.code, err.message], ['EIO', 'failed to write fpOut: operation failed (code EIO)'])
+            let rest = fs.readdirSync(f).filter((name) => name !== 'o.docx')
+            assert.equal(rest.length, 1)
+            assert.deepEqual(err.leftovers.map((x) => path.resolve(x.fp)), [path.resolve(f, rest[0])])
+            assert.equal(err.leftovers[0].error.code, 'EIO')
+            assert.equal(fs.readFileSync(`${f}/o.docx`, 'utf8'), 'OLD CONTENT')
         })
 
         it('上層資料夾不存在: reject ENOENT且不建立資料夾; fpOut為既有資料夾: reject EISDIR; 訊息以fpOut稱之', async function() {
@@ -184,6 +204,64 @@ describe('unit-output', function() {
             }
         })
 
+        it('fpOut為互相指向之連結: reject EINVAL; 為多層之懸空連結: 寫入最後所指之檔, 各層連結保留', async function() {
+            let f = mkFd()
+            for (let [link, to] of [['a', 'b'], ['b', 'a'], ['l1.docx', 'l2.docx'], ['l2.docx', 'later.docx']]) {
+                fs.symlinkSync(`${f}/${to}`, `${f}/${link}`, 'junction')
+            }
+            try {
+                let fpTmp = tpl(para('[[text]]'))
+                let err = await getErr(wtd({ text: 'x' }, fpTmp, `${f}/a`))
+                assert.deepEqual([err && err.code, err && err.message], ['EINVAL', 'invalid fpOut: must be a file or not exist'])
+                await wtd({ text: 'ZZ' }, fpTmp, `${f}/l1.docx`)
+                assert.ok(readBody(`${f}/later.docx`).includes('>ZZ<'))
+                assert.deepEqual(fs.readdirSync(f, { withFileTypes: true }).map((x) => [x.name, x.isSymbolicLink()]).sort(), [['a', true], ['b', true], ['l1.docx', true], ['l2.docx', true], ['later.docx', false]])
+            }
+            finally {
+                for (let link of ['a', 'b', 'l1.docx', 'l2.docx']) {
+                    fs.unlinkSync(`${f}/${link}`)
+                }
+            }
+        })
+
+        it('連結之後之..依系統解析(絕對與相對路徑): 寫到連結所指處之上層', async function() {
+            if (process.platform === 'win32') {
+                this.skip() //Windows之系統於解析連結前即依字面消去.., 沒有此情形
+            }
+            let f = mkFd()
+            fs.mkdirSync(`${f}/real/sub`, { recursive: true })
+            fs.symlinkSync('real/sub', `${f}/link`, 'dir')
+            let fpTmp = tpl(para('[[text]]'))
+            for (let fpOut of [`${f}/link/../o1.docx`, `${path.relative('.', f)}/link/../o2.docx`]) {
+                await wtd({ text: 'ZZ' }, fpTmp, fpOut)
+            }
+            assert.deepEqual(fs.readdirSync(f).sort(), ['link', 'real'])
+            assert.deepEqual(fs.readdirSync(`${f}/real`).sort(), ['o1.docx', 'o2.docx', 'sub'])
+            let err = await getErr(wtd({ text: 'ZZ' }, fpTmp, `${f}/none/../o.docx`)) //..之前之資料夾不存在
+            assert.equal(err && err.code, 'ENOENT')
+        })
+
+        it('取代既有之檔時沿用其讀寫執行權限; 資料夾不可寫者reject EACCES且原檔不變', async function() {
+            if (process.platform === 'win32' || process.getuid() === 0) {
+                this.skip() //Windows沒有此類權限位元; root不受其限制
+            }
+            let f = mkFd()
+            let fpTmp = tpl(para('[[text]]'))
+            fs.writeFileSync(`${f}/o.docx`, 'OLD')
+            fs.chmodSync(`${f}/o.docx`, 0o600)
+            await wtd({ text: 'ZZ' }, fpTmp, `${f}/o.docx`)
+            assert.equal(fs.statSync(`${f}/o.docx`).mode & 0o777, 0o600)
+            fs.chmodSync(f, 0o555)
+            try {
+                let err = await getErr(wtd({ text: 'YY' }, fpTmp, `${f}/o.docx`))
+                assert.equal(err && err.code, 'EACCES')
+                assert.ok(readBody(`${f}/o.docx`).includes('>ZZ<'))
+            }
+            finally {
+                fs.chmodSync(f, 0o755)
+            }
+        })
+
         it('fpOut為指向資料夾之連結: 以其所指判定, reject EISDIR; 連結下之檔案照常寫入', async function() {
             let f = mkFd()
             fs.mkdirSync(`${f}/real`)
@@ -213,6 +291,8 @@ describe('unit-output', function() {
             ['word/header-default.xml', 'word/_rels/header-default.xml.rels', 'media/'],
             ['word/header.v2.xml', 'word/_rels/header.v2.xml.rels', 'media/'],
             ['word/頁首.xml', 'word/_rels/頁首.xml.rels', 'media/'],
+            ['word/footer1.xml', 'word/_rels/footer1.xml.rels', 'media/'],
+            ['word/media/header1.xml', 'word/media/_rels/header1.xml.rels', ''], //與圖同一資料夾
             ['word/diagrams/drawing1.xml', 'word/diagrams/_rels/drawing1.xml.rels', '../media/'],
             ['word/a/b/document.xml', 'word/a/b/_rels/document.xml.rels', '../../media/'],
             ['other/header1.xml', 'other/_rels/header1.xml.rels', '../word/media/'],
@@ -253,6 +333,30 @@ describe('unit-output', function() {
                 assert.equal(list[1][0], `rId${id + 1}`)
                 assert.ok(readPart(fpOut, `word/${name}.xml`).includes(`r:embed="rId${id + 1}"`))
                 assert.equal(sha256(zip.file(`word/${list[1][1]}`).asNodeBuffer()), sha256(fs.readFileSync(fpSrc)))
+            }
+        })
+
+    })
+
+
+    describe('讀檔失敗[O7]', function() {
+
+        it('模板或圖檔不存在、為資料夾: 訊息以參數名或鍵名稱之且不含路徑, code為系統錯誤碼, 原錯誤於cause, 不寫出檔案', async function() {
+            let none = `${fd}/none${seq++}`
+            let fpOut = `${fd}/o${seq++}.docx`
+            let fpTmp = tpl(para('[[%im]]'))
+            let key = `a${String.fromCharCode(31)}${'k'.repeat(80)}`
+            for (let [pm, msg, code] of [
+                [() => wtd({}, none, fpOut), 'failed to read fpTmp: operation failed (code ENOENT)', 'ENOENT'],
+                [() => wtd({}, fd, fpOut), 'failed to read fpTmp: operation failed (code EISDIR)', 'EISDIR'],
+                [() => wtd({ im: none }, fpTmp, fpOut), 'failed to read kpData.im: operation failed (code ENOENT)', 'ENOENT'],
+                [() => wtd({ im: fd }, fpTmp, fpOut), 'failed to read kpData.im: operation failed (code EISDIR)', 'EISDIR'],
+                [() => wtd({ [key]: none }, tpl(para(`[[%${key}]]`)), fpOut), `failed to read kpData.a?${'k'.repeat(62)}: operation failed (code ENOENT)`, 'ENOENT'],
+            ]) {
+                let err = await getErr(pm())
+                assert.ok(err instanceof Error)
+                assert.deepEqual([err.message, err.code, err.cause.code], [msg, code, code])
+                assert.equal(fs.existsSync(fpOut), false)
             }
         })
 
@@ -335,6 +439,8 @@ describe('unit-output', function() {
             '可編輯範圍': '<w:permStart w:id="1" w:edGrp="everyone"/><w:permEnd w:id="1"/>',
             '屬性值含>': '<w:bookmarkStart w:id="1" w:name="a>b"/><w:bookmarkEnd w:id="1"/>',
             '空白文字': '<w:r><w:t xml:space="preserve"> </w:t></w:r><w:r><w:t/></w:r>',
+            '空白之字元參照(十六進位)': run('&#x20;&#x9; &#xA;&#xd;&#xA0;&#xa0;&#x3000;&#x00000020;'),
+            '空白之字元參照(十進位)': run('&#32;&#9;&#10;&#13; &#160;&#12288;&#0032;'),
             'xml註解': '<!-- a>b -->', //註解內含<者為docxtemplater拒收之範本
             '處理指令': '<?note a>b?>',
         }
@@ -415,6 +521,21 @@ describe('unit-output', function() {
             })
         }
 
+        it('同段另有非空白之字元參照、預定義實體、不成立之參照: 皆為內容而reject', async function() {
+            let refs = ['&#65;', '&#x41;', '&#x20;&#65;', '&#x1F600;', '&#x10FFFF;', '&amp;', '&lt;', '&gt;', '&quot;', '&apos;', '&amp;#x20;', '&amp;#32;', //非空白
+                '&#0;', '&#11;', '&#12;', '&#x1F;', '&#31;', '&#x110000;', '&#99999999999999999999;', '&#xD800;', //不是xml之字元
+                '&#;', '&#x;', '&#X20;', '&#x20', '&#32', '&#2g;', '&#xg20;', '&x20;', '&nbsp;', '& #32;'] //不是參照
+            for (let ref of refs) {
+                await assert.rejects(render({ im: png }, `<w:p>${run(ref)}${run('[[%%im]]')}</w:p>`), msgOnly('im'), ref)
+            }
+        })
+
+        it('訊息內之鍵名: 零寬與方向控制字元、行分隔字元、C1控制字元換成?', async function() {
+            for (let c of [0x85, 0x9b, 0xad, 0x200b, 0x2028, 0x202e, 0xfeff]) {
+                await assert.rejects(render({}, para(`x[[%%a${String.fromCharCode(c)}b]]`)), msgOnly('a?b'), c.toString(16))
+            }
+        })
+
         it('空值(空字串、null、缺鍵)不產生圖, 段落保留且與[[%key]]之空值相同', async function() {
             let bodies = [
                 (t) => para(t),
@@ -453,6 +574,131 @@ describe('unit-output', function() {
             let xml = readBody(await render({ im: png }, `<w:p>${run('before')}${run('[[%im]]')}${run('after')}</w:p>`))
             assert.deepEqual(listParas(`<w:body xmlns:w="w" xmlns:wp="wp" xmlns:r="r">${xml}</w:body>`), [{ parent: 'w:body', centered: false, drawings: 1 }])
             assert.ok(xml.includes('>before<') && xml.includes('>after<'))
+        })
+
+    })
+
+
+    describe('圖形編號[O6]', function() {
+
+        let nsWp = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing'
+        let drawing = (id, q = '"') => `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="9525" cy="9525"/><wp:docPr id=${q}${id}${q} name="old"/></wp:inline></w:drawing></w:r></w:p>`
+        let loop = (x) => para('[[#rows]]') + x + para('[[/rows]]')
+        //依序列出某part內各wp:docPr之id, 模板自己之圖形(名為old)加上*
+        let listIds = (fp, name) => Array.from(readPart(fp, name).matchAll(/<wp:docPr id=(["'])(.*?)\1 name="(.*?)"/g), (m) => `${m[2]}${m[3] === 'old' ? '*' : ''}`).join(' ')
+        let rowsOf = (n) => Array.from({ length: n }, () => ({ pic: png }))
+
+        it('行內圖、置中圖、迴圈內與頁首之圖並存: 皆為1以上之整數且整份文件不重複', async function() {
+            let fpOut = await render({ a: png, b: png2, rows: rowsOf(3) }, para('[[%a]]') + para('[[%%b]]') + loop(para('[[%pic]]')) + loop(para('[[%%pic]]')), [
+                { name: 'word/header1.xml', body: para('[[%a]]') + para('[[%%b]]') },
+                { name: 'word/footer1.xml', body: loop(para('[[%pic]]')) },
+            ])
+            assert.equal(listIds(fpOut), '2 1 3 4 5 6 7 8')
+            assert.equal(listIds(fpOut, 'word/header1.xml'), '9 10')
+            assert.equal(listIds(fpOut, 'word/footer1.xml'), '11 12 13')
+        })
+
+        it('迴圈內之模板圖形被複製: 第一個不變, 其餘改為最小之未使用號', async function() {
+            let fpOut = await render({ rows: rowsOf(3) }, drawing(1) + loop(drawing(7) + drawing(3)) + drawing(4))
+            assert.equal(listIds(fpOut), '1* 7* 3* 2* 5* 6* 8* 4*')
+        })
+
+        it('避開模板既有之編號(含他part、上限值), 既有者不變', async function() {
+            let fpOut = await render({ rows: rowsOf(3) }, drawing(2) + drawing(2147483647) + loop(para('[[%pic]]')), [{ name: 'word/header1.xml', body: drawing(3) }])
+            assert.equal(listIds(fpOut), '2* 2147483647* 1 4 5')
+            assert.equal(listIds(fpOut, 'word/header1.xml'), '3*')
+        })
+
+        it('模板既有之編號不合範圍、跨part重複者改之, 合範圍者原樣保留(含前導0與前後空白)', async function() {
+            let bads = ['0', '', '-1', '+5', '1.5', '1e1', '0x10', 'abc', '2147483648', '99999999999999999999']
+            let fpOut = await render({}, ['007', ' 9 ', ...bads].map((id) => drawing(id)).join('') + drawing('7') + drawing('9'), [{ name: 'word/header1.xml', body: drawing('007') + drawing(20) }])
+            assert.equal(listIds(fpOut), '007*  9 * 1* 2* 3* 4* 5* 6* 8* 10* 11* 12* 13* 14*')
+            assert.equal(listIds(fpOut, 'word/header1.xml'), '15* 20*')
+        })
+
+        it('單引號、屬性順序、等號前後空白、值內含同樣字樣與>: 只改id之值, 其餘逐字不變', async function() {
+            let f = (ids) => [
+                `<wp:docPr id='${ids[0]}' name='a'/>`,
+                `<wp:docPr name="id='5' > wp:docPr id=" descr='id="6"' id="${ids[1]}"></wp:docPr>`,
+                `<wp:docPr\tr:id="5" wp:id="5" xid="5"\n id = '${ids[2]}' title="中文 é"/>`,
+                `<wp:docPr hidden="0" id="${ids[3]}"><a:hlinkClick xmlns:a="a" id="5"/></wp:docPr>`,
+                '<wp:docPr name="no id"/>', //沒有id屬性者不變
+                '<wp:docPr/>',
+                '<wp:docPrX id="5"/><wp:xdocPr id="5"/><wp:cNvPr id="5"/>', //名稱不同之元素
+            ].map((x) => `<w:p><w:r><w:drawing><wp:inline>${x}</wp:inline></w:drawing></w:r></w:p>`).join('')
+            assert.equal(readBody(await render({}, f([5, 5, 5, 5]))), f([5, 1, 2, 3]))
+        })
+
+        it('註解、CDATA、處理指令內之同樣字樣不是圖形: 不計其編號亦不改', async function() {
+            let f = (ids) => `<?xml version="1.0"?><x xmlns:wp="${nsWp}"><wp:docPr id="4"/><!-- <wp:docPr id="1"/> ' --><![CDATA[<wp:docPr id="2"/> " ]]><?pi <wp:docPr id="3"/>?><t>&lt;wp:docPr id="5"/&gt;</t><wp:docPr id="${ids[0]}"/><wp:docPr id="${ids[1]}"/></x>`
+            let fpOut = await render({}, para('x'), [], { 'word/extra.xml': f([4, 4]) })
+            assert.equal(readPart(fpOut, 'word/extra.xml'), f([1, 2]))
+        })
+
+        it('依命名空間判定: 其他前綴、預設命名空間、Strict皆為圖形; 他種命名空間之docPr不變', async function() {
+            let strict = 'http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing'
+            let parts = (ids) => ({
+                'word/p1.xml': `<d:x xmlns:d="${nsWp}"><d:docPr id="${ids[0]}"/></d:x>`,
+                'word/p2.xml': `<x xmlns='${nsWp}'><docPr id="${ids[1]}"/></x>`,
+                'word/p3.XML': `<s:x xmlns:s = "${strict}"><s:docPr id="${ids[2]}"/></s:x>`,
+                'word/p4.xml': '<wp:x xmlns:wp="urn:other"><wp:docPr id="8"/><wp:docPr id="8"/></wp:x>',
+                'word/p5.xml': '<x><docPr id="8"/><docPr id="8"/><e:docPr id="8" xmlns:e="urn:e"/></x>',
+                'word/p6.xml': `<x><wp:docPr id="${ids[3]}"/></x>`, //漏宣告之wp
+                'word/p7.txt': `<d:x xmlns:d="${nsWp}"><d:docPr id="8"/><d:docPr id="8"/></d:x>`, //不是xml部件
+                'word/p8.xml': `<x xmlns="urn:a"><inline xmlns="${nsWp}"><docPr id="${ids[4]}"/><graphic xmlns="urn:b"/></inline></x>`, //內層改宣告
+            })
+            let fpOut = await render({}, para('x'), [], parts([8, 8, 8, 8, 8]))
+            for (let [name, want] of Object.entries(parts([8, 1, 2, 3, 4]))) {
+                assert.equal(readPart(fpOut, name), want, name)
+            }
+        })
+
+        it('部件內之其他位元組原樣保留(含不成立之UTF-8、BOM)', async function() {
+            let f = (id) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`<wp:x a="中文😀"><wp:docPr id="6"/>`), Buffer.from([0xff, 0xa0, 0x85, 0xc2]), Buffer.from(`<wp:docPr id="${id}" name="é"/></wp:x>`), Buffer.from([0xa0, 0xfe])])
+            let fpOut = await render({}, para('x'), [], { 'word/extra.xml': f(6) })
+            let got = new PizZip(fs.readFileSync(fpOut)).file('word/extra.xml').asNodeBuffer()
+            assert.ok(got.equals(f(1)))
+        })
+
+        it('部件於檔內之日期不變, 不論編號有無更改', async function() {
+            let date = new Date(2001, 1, 3, 4, 5, 6)
+            let fpTmp = tpl(para('x'))
+            let zip = new PizZip(fs.readFileSync(fpTmp))
+            zip.file('word/e1.xml', '<x><wp:docPr id="6"/></x>', { date })
+            zip.file('word/e2.xml', '<x><wp:docPr id="6"/></x>', { date })
+            fs.writeFileSync(fpTmp, zip.generate({ type: 'nodebuffer' }))
+            let fpOut = `${fd}/o${seq++}.docx`
+            await wtd({}, fpTmp, fpOut)
+            let { files } = new PizZip(fs.readFileSync(fpOut))
+            assert.deepEqual(['word/e1.xml', 'word/e2.xml'].map((name) => [files[name].asText(), files[name].date]), [6, 1].map((id) => [`<x><wp:docPr id="${id}"/></x>`, date]))
+        })
+
+        it('內容不成立之部件(大量未結束之標籤、註解): 其前之圖形照常處理, 其餘原樣保留, 不長時間占用', async function() {
+            let f = (ids) => ({
+                'word/e1.xml': `<wp:x><wp:docPr id="${ids[0]}"/>${'<wp:docPr id '.repeat(40000)}`,
+                'word/e2.xml': `<wp:x><wp:docPr id="${ids[1]}"/>${'<!-- '.repeat(100000)}`,
+            })
+            let t0 = performance.now()
+            let fpOut = await render({}, para('x'), [], f([6, 6]))
+            assert.ok(performance.now() - t0 < 5000) //逐個起點重複掃至結尾者須30秒以上
+            for (let [name, want] of Object.entries(f([6, 1]))) {
+                assert.ok(readPart(fpOut, name) === want, name)
+            }
+        })
+
+        it('沒有重複者、沒有圖形者: 各部件不變(單張行內圖仍為2)', async function() {
+            let fpOut = await render({ im: png }, para('[[%im]]') + drawing(5), [{ name: 'word/header1.xml', body: drawing(1) }])
+            assert.equal(listIds(fpOut), '2 5*')
+            assert.equal(listIds(fpOut, 'word/header1.xml'), '1*')
+            let fpTmp = tpl(para('[[text]]'))
+            let fpOut2 = `${fd}/o${seq++}.docx`
+            await wtd({ text: 'ZZ' }, fpTmp, fpOut2)
+            let [a, b] = [fpTmp, fpOut2].map((fp) => new PizZip(fs.readFileSync(fp)))
+            let list = (zip) => Object.keys(zip.files).filter((x) => !zip.files[x].dir).sort()
+            assert.deepEqual(list(a), list(b))
+            for (let name of list(a).filter((x) => x.startsWith('word/') && !['word/document.xml', 'word/_rels/document.xml.rels'].includes(x))) {
+                assert.ok(a.files[name].asNodeBuffer().equals(b.files[name].asNodeBuffer()), name)
+            }
         })
 
     })

@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import assert from 'assert'
+import PizZip from 'pizzip'
 
 
 //相依守門: 圖片模組已納入src/imageModule, 套件不再依賴npm套件docxtemplater-image-module-free, 相依樹亦不含已棄用且多數漏洞無修補版之xmldom(非@xmldom/xmldom).
@@ -79,6 +80,25 @@ describe('unit-dep', function() {
         for (let f of listSrc('./src/imageModule')) {
             let t = fs.readFileSync(f, 'utf8').slice(0, 600)
             assert.ok(t.includes('docxtemplater-image-module-free'), `${f} 檔頭須註明來源`)
+        }
+    })
+
+    it('版控內之docx皆不帶作者與最後修改者', function() {
+        let skips = ['node_modules', '.git', 'tmp', '_tmp', 'testPending'] //非版控內容
+        let list = (fd) => fs.readdirSync(fd, { withFileTypes: true }).flatMap((d) => {
+            if (d.isDirectory()) {
+                return skips.includes(d.name) ? [] : list(`${fd}/${d.name}`)
+            }
+            return /\.do[ct][xm]$/i.test(d.name) && !d.name.startsWith('~$') ? [`${fd}/${d.name}`] : []
+        })
+        let fps = list('.')
+        for (let fp of ['./test/report.docx', './test/report_ans.docx', './test/tmp.docx']) {
+            assert.ok(fps.includes(fp), fp)
+        }
+        for (let fp of fps) {
+            let core = new PizZip(fs.readFileSync(fp)).file('docProps/core.xml')
+            let found = core ? Array.from(core.asText().matchAll(/<(dc:creator|cp:lastModifiedBy)(?:\s[^>]*)?>([^<]+)</g), (m) => m[1]) : []
+            assert.deepEqual(found, [], fp)
         }
     })
 

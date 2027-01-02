@@ -3,7 +3,8 @@
  * Derived from docxtemplater-image-module-free 1.1.1 js/imgManager.js
  * Modified: ES module, removed pptx paths (fileType argument, ppt prefix, ../media prefix).
  *   Relationship part of "<folder>/<name>.xml" is "<folder>/_rels/<name>.xml.rels" for any name and folder (upstream kept only
- *   the trailing [a-zA-Z0-9]+ of the name and always used "word/_rels"), and media targets are relative to that folder.
+ *   the trailing [a-zA-Z0-9]+ of the name and always used "word/_rels"), and media targets are relative to that folder
+ *   (just the file name when the part itself is in "word/media").
  *   The "Relationships" element and the largest relationship id are looked up once per instance, then the id is incremented.
  */
 /* eslint-disable */
@@ -135,7 +136,7 @@ export default (function () {
 			var maxRid = this.maxRid;
 			newTag.setAttribute("Id", "rId" + maxRid);
 			newTag.setAttribute("Type", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image");
-			newTag.setAttribute("Target", this.mediaPrefix + "/" + realImageName);
+			newTag.setAttribute("Target", path.posix.join(this.mediaPrefix, realImageName));
 			this.relationships.appendChild(newTag);
 			return maxRid;
 		}

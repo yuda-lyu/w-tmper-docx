@@ -47,13 +47,14 @@ export function cell(inner) {
 
 
 /**
- * 以既有docx為底產製docx模板, 本文為指定之xml, 另可附加頁首part
+ * 以既有docx為底產製docx模板, 本文為指定之xml, 另可附加頁首part與不套印之part
  *
  * @param {String} body 輸入w:body內(w:sectPr之前)之xml字串
  * @param {Array} [headers=[]] 輸入附加之頁首陣列, 各元素為{ name, body, rels }, name為part名稱(如'word/header_1.xml'), body為w:hdr內之xml字串, rels為該part既有之關聯xml字串(不給者無關聯檔)
+ * @param {Object} [parts={}] 輸入附加而不套印之part, 鍵為part名稱, 值為內容(字串或Buffer)
  * @returns {Buffer} 回傳docx二進位資料
  */
-export function buildDocx(body, headers = []) {
+export function buildDocx(body, headers = [], parts = {}) {
     let zip = new PizZip(fs.readFileSync('./test/tmp.docx'))
     let xml = zip.file('word/document.xml').asText()
     let head = xml.slice(0, xml.indexOf('<w:body>') + '<w:body>'.length)
@@ -72,6 +73,9 @@ export function buildDocx(body, headers = []) {
     })
     zip.file('[Content_Types].xml', ct)
     zip.file('word/_rels/document.xml.rels', rels)
+    for (let [name, data] of Object.entries(parts)) {
+        zip.file(name, data)
+    }
     return zip.generate({ type: 'nodebuffer' })
 }
 

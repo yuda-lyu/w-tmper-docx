@@ -138,6 +138,28 @@ describe('unit-check', function() {
             })
         }
 
+        it('被拒之值為只有then之物件(如查詢建構器): 不呼叫其then', async function() {
+            let n = 0
+            class Query { //類別實例, 故亦不是有效之kpData
+                then() {
+                    n++
+                }
+            }
+            let q = new Query()
+            let fpTmp = tpl(para('[[%im]]'))
+            let fpOut = `${fd}/o${seq++}.docx`
+            for (let [args, message] of [
+                [[q, fpTmp, fpOut], 'invalid kpData: must be a'],
+                [[{}, q, fpOut], 'invalid fpTmp: must be a'],
+                [[{}, fpTmp, q], 'invalid fpOut: must be a'],
+                [[{ im: q }, fpTmp, fpOut], msgIm],
+            ]) {
+                await assert.rejects(wtd(...args), (err) => err.message.startsWith(message))
+            }
+            await new Promise((resolve) => setImmediate(resolve))
+            assert.equal(n, 0)
+        })
+
         it('尚未讀到之鍵不走訪: 其Promise之拒絕仍由呼叫端處理', function() {
             let n = seq++
             let r = runChild(`c${n}`, `{ im: Promise.reject(new Error('E1')), im2: Promise.reject(new Error('E2')) }, ${JSON.stringify(tpl(para('[[%im]]') + para('[[%im2]]')))}, ${JSON.stringify(`${fd}/c${n}.docx`)}`)

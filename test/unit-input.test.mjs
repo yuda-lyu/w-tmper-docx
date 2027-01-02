@@ -477,7 +477,7 @@ describe('unit-input', function() {
             await assertRejectMsg(wtd(data, fpMulti, `${fd}/miss-loop-${seq++}.docx`), /^invalid kpData\.name: must be provided /, 'loop name')
         })
 
-        it('缺鍵訊息內之鍵名: 控制字元(小於32與127)換成?, 空白與可見字元(含~、中文)保留, 至多64字元', async function() {
+        it('缺鍵訊息內之鍵名: 控制字元與不可見之格式字元換成?, 空白與可見字元(含~、中文)保留, 至多64字元', async function() {
             //控制字元以String.fromCharCode產生(測試檔內不放字面控制字元)
             let c31 = String.fromCharCode(31)
             let c127 = String.fromCharCode(127)
@@ -485,6 +485,7 @@ describe('unit-input', function() {
             let cases = [
                 ['31換成?而空白32保留', `a${c31}b c`, 'a?b c'],
                 ['127換成?而~(126)保留', `a${c127}b~c`, 'a?b~c'],
+                ['C1控制字元、零寬與方向控制字元、行分隔字元換成?', `a${String.fromCharCode(0x85, 0x200b, 0x202e, 0x2028)}b`, 'a????b'],
                 ['中文鍵名原樣', '姓名', '姓名'],
                 ['超過64字元截至64字元', long, long.slice(0, 64)],
             ]
